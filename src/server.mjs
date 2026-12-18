@@ -237,7 +237,7 @@ export function createApp() {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const server = createApp();
-  server.listen(PORT, () => {
-    console.log(`[BlindBid v1.1.0] Running on http://localhost:${PORT}`);
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[BlindBid v1.1.0] Running on http://0.0.0.0:${PORT}`);
   });
 }
