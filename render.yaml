@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: blindbid-zama-bnb
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev || true
+    startCommand: node src/server.mjs
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
