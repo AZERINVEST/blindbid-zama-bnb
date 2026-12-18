@@ -3,7 +3,7 @@ services:
     name: blindbid-zama-bnb
     runtime: node
     plan: free
-    buildCommand: npm install --omit=dev || true
+    buildCommand: echo "Zero runtime deps — pure Node 22 ESM"
     startCommand: node src/server.mjs
     healthCheckPath: /api/health
     envVars:
