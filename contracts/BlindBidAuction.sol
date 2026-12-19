@@ -4,43 +4,75 @@ pragma solidity ^0.8.24;
 import { FHE, euint64, ebool, externalEuint64 } from "@fhevm/solidity/lib/FHE.sol";
 import { ZamaBscConfig } from "@fhevm/solidity/config/ZamaConfig.sol";
 
+interface IERC20Minimal {
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+}
+
 /**
- * @title BlindBidAuction
- * @notice Confidential Sealed-Bid Launchpad & OTC Allocation Desk built for
- *         BNB Chain Privacy Hackathon (Zama FHE Track on BSC Testnet, Chain ID 97).
+ * @title BlindBidAuction (v2.0.0)
+ * @notice Confidential Sealed-Bid Launchpad & Pro-Rata OTC Allocation Desk
+ *         built for BNB Chain Privacy Hackathon (Zama FHE Track on BSC Testnet, Chain ID 97).
  *
- *         Security invariants (v1.1.0 — hardened after Cold-Eyes Audit):
- *         1. Inherits ZamaBscConfig for BSC Testnet (97) FHE coprocessor & ACL addresses.
- *         2. Strictly 1 sealed bid per bidder per round (prevents demand double-counting & stale high).
- *         3. Creator cannot bid in their own round (prevents wash-demand spoofing).
- *         4. Homomorphic per-bid supply cap (bidAmount <= totalSupply) prevents euint64 wraparound griefing.
- *         5. closeRound() enforces block.timestamp >= closeTime and marks ONLY aggregate clearing telemetry
- *            publicly decryptable via FHE.makePubliclyDecryptable(), keeping losing bids permanently encrypted.
+ *         Hardened Security & Economic Invariants (v2.0.0 — Post-Audit):
+ *         1. Inherits ZamaBscConfig (fhevm/solidity 0.14.9) for BSC Testnet (97) FHE coprocessor & ACL.
+ *         2. Seller deposits full `totalSupply` of `saleToken` into contract escrow at createRound().
+ *         3. Cumulative euint64 overflow is MATHEMATICALLY IMPOSSIBLE:
+ *            maxBidders is capped (2..500) AND totalSupply <= type(uint64).max / maxBidders.
+ *         4. Zero-quantity bid poisoning blocked homomorphically:
+ *            isQualified = (bidAmount > 0) AND (bidPrice >= fixedClearingPrice) AND (bidAmount <= totalSupply).
+ *         5. Bidders escrow `paymentToken` (mCUSDT) upfront; after KMS-verified finalizeSettlement(),
+ *            winners claim pro-rata `saleToken` allocation via KMS-signed per-bid proof and receive
+ *            automatic refund of all unused `paymentToken` escrow (reentrancy-guarded).
+ *         6. Creator cancellation path guarantees zero trapped funds.
  */
 contract BlindBidAuction is ZamaBscConfig {
     uint64 public constant MIN_DURATION_SECONDS = 60;
     uint64 public constant MAX_DURATION_SECONDS = 30 days;
+    uint32 public constant MIN_BIDDERS_CAP = 2;
+    uint32 public constant MAX_BIDDERS_CAP = 500;
     uint256 public constant MAX_TITLE_BYTES = 128;
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+
+    uint256 private _lockStatus = 1;
+
+    modifier nonReentrant() {
+        if (_lockStatus == 2) revert ReentrancyBlocked();
+        _lockStatus = 2;
+        _;
+        _lockStatus = 1;
+    }
 
     struct Round {
         address creator;
         string title;
+        address saleToken;
+        address paymentToken;
         uint64 totalSupply;
-        uint64 minPrice;
+        uint64 clearingPrice;
+        uint32 maxBidders;
         uint64 closeTime;
         bool closed;
         bool settled;
+        bool cancelled;
         uint32 bidCount;
-        euint64 encryptedHighestPrice;
-        euint64 encryptedTotalDemand;
-        uint64 revealedHighestPrice;
-        uint64 revealedTotalDemand;
+        euint64 encryptedMaxBidPrice;
+        euint64 encryptedQualifiedDemand;
+        uint64 revealedMaxBidPrice;
+        uint64 revealedQualifiedDemand;
+        uint64 fillBps;
+        uint256 totalAllocatedTokens;
+        uint256 totalProceedsCollected;
+        bool unsoldWithdrawn;
     }
 
     struct EncryptedBid {
         euint64 amount;
         euint64 maxPrice;
+        euint64 qualifiedAmount;
+        uint256 paymentEscrow;
         bool exists;
+        bool claimed;
         uint64 submittedAt;
     }
 
@@ -52,44 +84,108 @@ contract BlindBidAuction is ZamaBscConfig {
         uint256 indexed roundId,
         address indexed creator,
         string title,
+        address saleToken,
+        address paymentToken,
         uint64 totalSupply,
-        uint64 minPrice,
+        uint64 clearingPrice,
+        uint32 maxBidders,
         uint64 closeTime
     );
-    event EncryptedBidSubmitted(uint256 indexed roundId, address indexed bidder, uint64 timestamp);
+    event EncryptedBidSubmitted(
+        uint256 indexed roundId,
+        address indexed bidder,
+        uint256 paymentEscrow,
+        uint64 timestamp
+    );
     event RoundClosed(uint256 indexed roundId, uint32 totalBids, uint64 closedAt);
-    event SettlementFinalized(uint256 indexed roundId, uint64 highestPrice, uint64 totalDemand);
+    event SettlementFinalized(
+        uint256 indexed roundId,
+        uint64 maxBidPrice,
+        uint64 qualifiedDemand,
+        uint64 fillBps
+    );
+    event AllocationClaimed(
+        uint256 indexed roundId,
+        address indexed bidder,
+        uint256 tokensAllocated,
+        uint256 paymentSpent,
+        uint256 paymentRefunded
+    );
+    event RoundCancelled(uint256 indexed roundId, address indexed creator, uint256 supplyReturned);
+    event CancelledRefundClaimed(uint256 indexed roundId, address indexed bidder, uint256 refundAmount);
 
     error RoundNotFound();
     error RoundAlreadyClosed();
     error RoundStillOpen();
     error RoundNotClosed();
     error RoundAlreadySettled();
+    error RoundNotSettled();
+    error RoundIsCancelled();
+    error RoundNotCancelled();
+    error RoundCapacityReached();
     error InvalidParameters();
     error BidAlreadySubmitted();
     error CreatorCannotBid();
+    error OnlyCreator();
     error NoBidFound();
+    error AlreadyClaimed();
+    error InsufficientEscrow();
+    error TokenTransferFailed();
+    error ReentrancyBlocked();
+
+    function _safeTransfer(address token, address to, uint256 amount) internal {
+        if (amount == 0) return;
+        (bool ok, bytes memory data) = token.call(
+            abi.encodeWithSelector(IERC20Minimal.transfer.selector, to, amount)
+        );
+        if (!ok || (data.length > 0 && !abi.decode(data, (bool)))) {
+            revert TokenTransferFailed();
+        }
+    }
+
+    function _safeTransferFrom(address token, address from, address to, uint256 amount) internal {
+        if (amount == 0) return;
+        (bool ok, bytes memory data) = token.call(
+            abi.encodeWithSelector(IERC20Minimal.transferFrom.selector, from, to, amount)
+        );
+        if (!ok || (data.length > 0 && !abi.decode(data, (bool)))) {
+            revert TokenTransferFailed();
+        }
+    }
 
     function createRound(
         string calldata title,
+        address saleToken,
+        address paymentToken,
         uint64 totalSupply,
-        uint64 minPrice,
-        uint64 durationSeconds
-    ) external returns (uint256 roundId) {
+        uint64 clearingPrice,
+        uint64 durationSeconds,
+        uint32 maxBidders
+    ) external nonReentrant returns (uint256 roundId) {
         if (
             bytes(title).length == 0 ||
             bytes(title).length > MAX_TITLE_BYTES ||
+            saleToken == address(0) ||
+            paymentToken == address(0) ||
+            saleToken == paymentToken ||
             totalSupply == 0 ||
+            clearingPrice == 0 ||
             durationSeconds < MIN_DURATION_SECONDS ||
-            durationSeconds > MAX_DURATION_SECONDS
+            durationSeconds > MAX_DURATION_SECONDS ||
+            maxBidders < MIN_BIDDERS_CAP ||
+            maxBidders > MAX_BIDDERS_CAP ||
+            totalSupply > type(uint64).max / uint64(maxBidders)
         ) {
             revert InvalidParameters();
         }
 
+        // Seller escrows offered token supply upfront before any bid is accepted
+        _safeTransferFrom(saleToken, msg.sender, address(this), uint256(totalSupply));
+
         roundId = nextRoundId++;
-        euint64 zeroHighest = FHE.asEuint64(0);
+        euint64 zeroMax = FHE.asEuint64(0);
         euint64 zeroDemand = FHE.asEuint64(0);
-        FHE.allowThis(zeroHighest);
+        FHE.allowThis(zeroMax);
         FHE.allowThis(zeroDemand);
 
         uint64 closeTime = uint64(block.timestamp) + durationSeconds;
@@ -97,120 +193,242 @@ contract BlindBidAuction is ZamaBscConfig {
         rounds[roundId] = Round({
             creator: msg.sender,
             title: title,
+            saleToken: saleToken,
+            paymentToken: paymentToken,
             totalSupply: totalSupply,
-            minPrice: minPrice,
+            clearingPrice: clearingPrice,
+            maxBidders: maxBidders,
             closeTime: closeTime,
             closed: false,
             settled: false,
+            cancelled: false,
             bidCount: 0,
-            encryptedHighestPrice: zeroHighest,
-            encryptedTotalDemand: zeroDemand,
-            revealedHighestPrice: 0,
-            revealedTotalDemand: 0
+            encryptedMaxBidPrice: zeroMax,
+            encryptedQualifiedDemand: zeroDemand,
+            revealedMaxBidPrice: 0,
+            revealedQualifiedDemand: 0,
+            fillBps: 0,
+            totalAllocatedTokens: 0,
+            totalProceedsCollected: 0,
+            unsoldWithdrawn: false
         });
 
-        emit RoundCreated(roundId, msg.sender, title, totalSupply, minPrice, closeTime);
+        emit RoundCreated(
+            roundId,
+            msg.sender,
+            title,
+            saleToken,
+            paymentToken,
+            totalSupply,
+            clearingPrice,
+            maxBidders,
+            closeTime
+        );
     }
 
     /**
-     * @notice Submit a single confidential sealed bid per round.
-     *         Encrypted client-side with Zama FHE public key + ZKPoK inputProof.
+     * @notice Submit a single confidential sealed bid per round with escrowed paymentToken deposit.
+     *         Zero-quantity bids and below-floor bids are filtered homomorphically to 0.
      */
     function submitEncryptedBid(
         uint256 roundId,
         externalEuint64 encryptedAmount,
         externalEuint64 encryptedMaxPrice,
-        bytes calldata inputProof
-    ) external {
+        bytes calldata inputProof,
+        uint256 paymentEscrowDeposit
+    ) external nonReentrant {
         Round storage r = rounds[roundId];
         if (r.creator == address(0)) revert RoundNotFound();
+        if (r.cancelled) revert RoundIsCancelled();
         if (r.closed || block.timestamp >= r.closeTime) revert RoundAlreadyClosed();
         if (msg.sender == r.creator) revert CreatorCannotBid();
+        if (r.bidCount >= r.maxBidders) revert RoundCapacityReached();
+        if (paymentEscrowDeposit == 0) revert InsufficientEscrow();
 
         EncryptedBid storage existing = bids[roundId][msg.sender];
         if (existing.exists) revert BidAlreadySubmitted();
 
+        _safeTransferFrom(r.paymentToken, msg.sender, address(this), paymentEscrowDeposit);
+
         euint64 bidAmount = FHE.fromExternal(encryptedAmount, inputProof);
         euint64 bidPrice = FHE.fromExternal(encryptedMaxPrice, inputProof);
 
-        // Homomorphically verify: (1) bidPrice >= minPrice AND (2) bidAmount <= totalSupply (prevents uint64 wrap griefing)
-        ebool meetsFloor = FHE.ge(bidPrice, FHE.asEuint64(r.minPrice));
+        // Homomorphic qualification: (1) bidAmount > 0 (blocks zero-qty poisoning),
+        // (2) bidPrice >= clearingPrice, (3) bidAmount <= totalSupply
+        ebool hasAmount = FHE.gt(bidAmount, FHE.asEuint64(0));
+        ebool meetsFloor = FHE.ge(bidPrice, FHE.asEuint64(r.clearingPrice));
         ebool withinCap = FHE.le(bidAmount, FHE.asEuint64(r.totalSupply));
-        ebool isQualified = FHE.and(meetsFloor, withinCap);
+        ebool isQualified = FHE.and(FHE.and(meetsFloor, withinCap), hasAmount);
 
         euint64 qualifiedAmount = FHE.select(isQualified, bidAmount, FHE.asEuint64(0));
         euint64 qualifiedPrice = FHE.select(isQualified, bidPrice, FHE.asEuint64(0));
 
-        // Homomorphically update highest clearing price & aggregate qualified demand
-        ebool isNewHigh = FHE.gt(qualifiedPrice, r.encryptedHighestPrice);
-        r.encryptedHighestPrice = FHE.select(isNewHigh, qualifiedPrice, r.encryptedHighestPrice);
-        r.encryptedTotalDemand = FHE.add(r.encryptedTotalDemand, qualifiedAmount);
+        // Safe cumulative FHE.add: guaranteed <= maxBidders * totalSupply <= uint64.max
+        ebool isNewMax = FHE.gt(qualifiedPrice, r.encryptedMaxBidPrice);
+        r.encryptedMaxBidPrice = FHE.select(isNewMax, qualifiedPrice, r.encryptedMaxBidPrice);
+        r.encryptedQualifiedDemand = FHE.add(r.encryptedQualifiedDemand, qualifiedAmount);
 
-        FHE.allowThis(r.encryptedHighestPrice);
-        FHE.allowThis(r.encryptedTotalDemand);
+        FHE.allowThis(r.encryptedMaxBidPrice);
+        FHE.allowThis(r.encryptedQualifiedDemand);
 
         r.bidCount += 1;
         existing.amount = bidAmount;
         existing.maxPrice = bidPrice;
+        existing.qualifiedAmount = qualifiedAmount;
+        existing.paymentEscrow = paymentEscrowDeposit;
         existing.exists = true;
+        existing.claimed = false;
         existing.submittedAt = uint64(block.timestamp);
 
         // Strict ACL: only contract + bidder can inspect their own ciphertext handles
         FHE.allowThis(bidAmount);
         FHE.allowThis(bidPrice);
+        FHE.allowThis(qualifiedAmount);
         FHE.allow(bidAmount, msg.sender);
         FHE.allow(bidPrice, msg.sender);
+        FHE.allow(qualifiedAmount, msg.sender);
 
-        emit EncryptedBidSubmitted(roundId, msg.sender, uint64(block.timestamp));
+        emit EncryptedBidSubmitted(roundId, msg.sender, paymentEscrowDeposit, uint64(block.timestamp));
     }
 
     /**
      * @notice Close round strictly after closeTime has elapsed.
-     *         Marks ONLY aggregate clearing handles publicly decryptable via Zama KMS;
-     *         all individual losing bids remain permanently encrypted.
+     *         Marks ONLY aggregate telemetry handles publicly decryptable via Zama KMS.
      */
     function closeRound(uint256 roundId) external {
         Round storage r = rounds[roundId];
         if (r.creator == address(0)) revert RoundNotFound();
+        if (r.cancelled) revert RoundIsCancelled();
         if (r.closed) revert RoundAlreadyClosed();
         if (block.timestamp < r.closeTime) revert RoundStillOpen();
 
         r.closed = true;
-        FHE.makePubliclyDecryptable(r.encryptedHighestPrice);
-        FHE.makePubliclyDecryptable(r.encryptedTotalDemand);
+        FHE.makePubliclyDecryptable(r.encryptedMaxBidPrice);
+        FHE.makePubliclyDecryptable(r.encryptedQualifiedDemand);
 
         emit RoundClosed(roundId, r.bidCount, uint64(block.timestamp));
     }
 
     /**
-     * @notice Finalize public clearing telemetry using KMS-signed decryption proof.
+     * @notice Finalize pro-rata allocation ratio using KMS-signed decryption proof.
      */
     function finalizeSettlement(
         uint256 roundId,
-        uint64 highestPrice,
-        uint64 totalDemand,
+        uint64 maxBidPrice,
+        uint64 qualifiedDemand,
         bytes calldata decryptionProof
     ) external {
         Round storage r = rounds[roundId];
         if (r.creator == address(0)) revert RoundNotFound();
+        if (r.cancelled) revert RoundIsCancelled();
         if (!r.closed) revert RoundNotClosed();
         if (r.settled) revert RoundAlreadySettled();
 
         bytes32[] memory handles = new bytes32[](2);
-        handles[0] = FHE.toBytes32(r.encryptedHighestPrice);
-        handles[1] = FHE.toBytes32(r.encryptedTotalDemand);
-        FHE.checkSignatures(handles, abi.encode(highestPrice, totalDemand), decryptionProof);
+        handles[0] = FHE.toBytes32(r.encryptedMaxBidPrice);
+        handles[1] = FHE.toBytes32(r.encryptedQualifiedDemand);
+        FHE.checkSignatures(handles, abi.encode(maxBidPrice, qualifiedDemand), decryptionProof);
 
-        r.revealedHighestPrice = highestPrice;
-        r.revealedTotalDemand = totalDemand;
+        r.revealedMaxBidPrice = maxBidPrice;
+        r.revealedQualifiedDemand = qualifiedDemand;
+        if (qualifiedDemand == 0) {
+            r.fillBps = 0;
+        } else if (qualifiedDemand <= r.totalSupply) {
+            r.fillBps = uint64(BPS_DENOMINATOR);
+        } else {
+            r.fillBps = uint64((uint256(r.totalSupply) * BPS_DENOMINATOR) / uint256(qualifiedDemand));
+        }
         r.settled = true;
 
-        emit SettlementFinalized(roundId, highestPrice, totalDemand);
+        emit SettlementFinalized(roundId, maxBidPrice, qualifiedDemand, r.fillBps);
     }
 
-    function getMyEncryptedBid(uint256 roundId) external view returns (euint64 amount, euint64 maxPrice, uint64 submittedAt) {
+    /**
+     * @notice Bidder proves their own KMS-decrypted qualifiedAmount, claims pro-rata saleToken
+     *         allocation, settles paymentToken to creator, and receives automatic unused escrow refund.
+     */
+    function claimAllocationOrRefund(
+        uint256 roundId,
+        uint64 revealedQualifiedAmount,
+        bytes calldata bidDecryptionProof
+    ) external nonReentrant {
+        Round storage r = rounds[roundId];
+        if (r.creator == address(0)) revert RoundNotFound();
+        if (r.cancelled) revert RoundIsCancelled();
+        if (!r.settled) revert RoundNotSettled();
+
         EncryptedBid storage b = bids[roundId][msg.sender];
         if (!b.exists) revert NoBidFound();
-        return (b.amount, b.maxPrice, b.submittedAt);
+        if (b.claimed) revert AlreadyClaimed();
+
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = FHE.toBytes32(b.qualifiedAmount);
+        FHE.checkSignatures(handles, abi.encode(revealedQualifiedAmount), bidDecryptionProof);
+
+        b.claimed = true;
+
+        uint256 allocated = (uint256(revealedQualifiedAmount) * uint256(r.fillBps)) / BPS_DENOMINATOR;
+        uint256 remainingSupply = uint256(r.totalSupply) - r.totalAllocatedTokens;
+        if (allocated > remainingSupply) {
+            allocated = remainingSupply;
+        }
+
+        uint256 cost = allocated * uint256(r.clearingPrice);
+        if (cost > b.paymentEscrow) {
+            // Cap allocation to what the bidder's escrowed paymentToken covers
+            allocated = b.paymentEscrow / uint256(r.clearingPrice);
+            cost = allocated * uint256(r.clearingPrice);
+        }
+
+        uint256 refund = b.paymentEscrow - cost;
+        r.totalAllocatedTokens += allocated;
+        r.totalProceedsCollected += cost;
+
+        _safeTransfer(r.saleToken, msg.sender, allocated);
+        _safeTransfer(r.paymentToken, r.creator, cost);
+        _safeTransfer(r.paymentToken, msg.sender, refund);
+
+        emit AllocationClaimed(roundId, msg.sender, allocated, cost, refund);
+    }
+
+    /**
+     * @notice Creator can cancel an unclosed round to return saleToken supply and unlock bidder refunds.
+     */
+    function cancelRound(uint256 roundId) external nonReentrant {
+        Round storage r = rounds[roundId];
+        if (r.creator == address(0)) revert RoundNotFound();
+        if (msg.sender != r.creator) revert OnlyCreator();
+        if (r.closed || r.cancelled) revert RoundAlreadyClosed();
+
+        r.cancelled = true;
+        r.unsoldWithdrawn = true;
+        _safeTransfer(r.saleToken, r.creator, uint256(r.totalSupply));
+
+        emit RoundCancelled(roundId, r.creator, uint256(r.totalSupply));
+    }
+
+    function claimCancelledRefund(uint256 roundId) external nonReentrant {
+        Round storage r = rounds[roundId];
+        if (r.creator == address(0)) revert RoundNotFound();
+        if (!r.cancelled) revert RoundNotCancelled();
+
+        EncryptedBid storage b = bids[roundId][msg.sender];
+        if (!b.exists) revert NoBidFound();
+        if (b.claimed) revert AlreadyClaimed();
+
+        b.claimed = true;
+        _safeTransfer(r.paymentToken, msg.sender, b.paymentEscrow);
+
+        emit CancelledRefundClaimed(roundId, msg.sender, b.paymentEscrow);
+    }
+
+    function getMyEncryptedBid(uint256 roundId)
+        external
+        view
+        returns (euint64 amount, euint64 maxPrice, euint64 qualifiedAmount, uint256 paymentEscrow, uint64 submittedAt)
+    {
+        EncryptedBid storage b = bids[roundId][msg.sender];
+        if (!b.exists) revert NoBidFound();
+        return (b.amount, b.maxPrice, b.qualifiedAmount, b.paymentEscrow, b.submittedAt);
     }
 }

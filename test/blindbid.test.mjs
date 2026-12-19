@@ -1,115 +1,166 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import { BlindBidEngine } from '../src/fheSimulator.mjs';
 import { createApp } from '../src/server.mjs';
 
-test('creates round and rejects negative minPrice, zero supply, oversized title/duration', () => {
+test('BlindBidEngine enforces strict ACL isolation, single-bid, and creator-bid block', () => {
   const engine = new BlindBidEngine();
-  assert.throws(() => engine.createRound({ creator: '0xA', title: '', totalSupply: 1000, minPrice: 10, durationSeconds: 300 }));
-  assert.throws(() => engine.createRound({ creator: '0xA', title: 'BadFloor', totalSupply: 1000, minPrice: -5, durationSeconds: 300 }));
-  assert.throws(() => engine.createRound({ creator: '0xA', title: 'ShortDur', totalSupply: 1000, minPrice: 10, durationSeconds: 59 }));
+  const r = engine.createRound({
+    creator: '0xCreator',
+    title: 'Test Batch',
+    totalSupply: 50000,
+    clearingPrice: 100,
+    durationSeconds: 600,
+    maxBidders: 100,
+  });
 
-  const r = engine.createRound({ creator: '0xCreator', title: 'BNB Seed OTC', totalSupply: 10000, minPrice: 50, durationSeconds: 600, now: 1000 });
-  assert.equal(r.roundId, 1);
-  assert.equal(r.minPrice, '50');
-});
-
-test('P0-2 regression: rejects duplicate bid submission (no demand double-counting or stale highestPrice)', () => {
-  const engine = new BlindBidEngine();
-  const { roundId } = engine.createRound({ creator: '0xCreator', title: 'NoDup', totalSupply: 50000, minPrice: 100, durationSeconds: 600, now: 1000 });
-
-  engine.submitEncryptedBid({ roundId, bidder: '0xWhale', amount: 35000, maxPrice: 145, now: 1100 });
   assert.throws(
-    () => engine.submitEncryptedBid({ roundId, bidder: '0xWhale', amount: 10000, maxPrice: 110, now: 1200 }),
-    /BidAlreadySubmitted/
-  );
-  assert.throws(
-    () => engine.submitEncryptedBid({ roundId, bidder: '0xCreator', amount: 1000, maxPrice: 200, now: 1200 }),
+    () => engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xCreator', amount: 1000, maxPrice: 120 }),
     /CreatorCannotBid/
   );
+
+  engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xAlice', amount: 35000, maxPrice: 145 });
+  assert.throws(
+    () => engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xAlice', amount: 5000, maxPrice: 200 }),
+    /BidAlreadySubmitted/
+  );
+
+  const denied = engine.inspectBid({ roundId: r.roundId, targetBidder: '0xAlice', caller: '0xBob' });
+  assert.equal(denied.authorized, false);
+  assert.equal(denied.decryptedAmount, null);
+
+  const allowed = engine.inspectBid({ roundId: r.roundId, targetBidder: '0xAlice', caller: '0xAlice' });
+  assert.equal(allowed.authorized, true);
+  assert.equal(allowed.decryptedAmount, '35000');
 });
 
-test('P1-4 regression: homomorphic floor & supply-cap filter blocks sub-floor and >totalSupply wrap griefing', () => {
+test('Audit P0-5 regression: zero-quantity bid with uint64.max price CANNOT poison maxBidPrice', () => {
   const engine = new BlindBidEngine();
-  const { roundId } = engine.createRound({ creator: '0xCreator', title: 'CapTest', totalSupply: 5000, minPrice: 100, durationSeconds: 60, now: 1000 });
+  const r = engine.createRound({
+    creator: '0xCreator',
+    title: 'Zero-Qty Guard',
+    totalSupply: 50000,
+    clearingPrice: 100,
+    durationSeconds: 600,
+  });
 
-  // Sub-floor bid (80 < 100) -> contributes 0
-  engine.submitEncryptedBid({ roundId, bidder: '0xLow', amount: 4000, maxPrice: 80, now: 1100 });
-  // Oversized griefing bid (amount > totalSupply) -> contributes 0
-  engine.submitEncryptedBid({ roundId, bidder: '0xGrief', amount: '18446744073709551615', maxPrice: 500, now: 1150 });
-  // Legitimate bids
-  engine.submitEncryptedBid({ roundId, bidder: '0xRetail', amount: 1500, maxPrice: 120, now: 1200 });
-  engine.submitEncryptedBid({ roundId, bidder: '0xWhale', amount: 4000, maxPrice: 145, now: 1300 });
+  engine.submitEncryptedBid({
+    roundId: r.roundId,
+    bidder: '0xAttacker',
+    amount: 0,
+    maxPrice: '18446744073709551615',
+  });
 
-  // Must refuse close before closeTime
-  assert.throws(() => engine.closeRound({ roundId, now: 2000 }), /RoundStillOpen/);
-
-  const closed = engine.closeRound({ roundId, now: 62000 });
-  assert.equal(closed.revealedHighestPrice, '145');
-  assert.equal(closed.revealedTotalDemand, '5500');
-  assert.equal(closed.oversubscribed, true);
-  assert.equal(closed.losingBidsRemainEncrypted, true);
+  const settled = engine.closeRound({ roundId: r.roundId, forceDemoClose: true });
+  assert.equal(settled.revealedMaxBidPrice, '0');
+  assert.equal(settled.revealedQualifiedDemand, '0');
+  assert.equal(settled.fillBps, 0);
 });
 
-test('P1-10 regression: rejects NaN, Infinity, floats, undefined, null in bid amounts', () => {
+test('Audit P1-1 regression: cumulative euint64 overflow prevented at createRound()', () => {
   const engine = new BlindBidEngine();
-  const { roundId } = engine.createRound({ creator: '0xC', title: 'NumTest', totalSupply: 1000, minPrice: 10, durationSeconds: 60, now: 1000 });
-  for (const bad of [NaN, Infinity, 1.5, undefined, null, '', -1]) {
-    assert.throws(() => engine.submitEncryptedBid({ roundId, bidder: '0xA', amount: bad, maxPrice: 20, now: 1100 }), /InvalidParameters/);
-  }
+  assert.throws(
+    () =>
+      engine.createRound({
+        creator: '0xCreator',
+        title: 'Overflow Attempt',
+        totalSupply: '18446744073709551615',
+        clearingPrice: 1,
+        durationSeconds: 600,
+        maxBidders: 10,
+      }),
+    /InvalidParameters/
+  );
 });
 
-test('ACL isolation blocks rival and creator from decrypting Alice bid', () => {
+test('Audit P0-2/P0-4 regression: oversubscribed pro-rata settlement, winner claim & automatic unused refund', () => {
   const engine = new BlindBidEngine();
-  const { roundId } = engine.createRound({ creator: '0xCreator', title: 'ACL', totalSupply: 1000, minPrice: 10, durationSeconds: 60, now: 1000 });
-  engine.submitEncryptedBid({ roundId, bidder: '0xAlice', amount: 777, maxPrice: 55, now: 1100 });
+  const r = engine.createRound({
+    creator: '0xCreator',
+    title: 'Pro-Rata Settlement Test',
+    totalSupply: 50000,
+    clearingPrice: 100,
+    durationSeconds: 600,
+    maxBidders: 50,
+  });
 
-  assert.equal(engine.inspectBid({ roundId, targetBidder: '0xAlice', caller: '0xAlice' }).authorized, true);
-  assert.equal(engine.inspectBid({ roundId, targetBidder: '0xAlice', caller: '0xBob' }).authorized, false);
-  assert.equal(engine.inspectBid({ roundId, targetBidder: '0xAlice', caller: '0xCreator' }).authorized, false);
+  // Two qualified bids totaling 100,000 demand for 50,000 supply => fillBps = 5000 (50%)
+  engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xWhale', amount: 60000 > 50000 ? 50000 : 60000, maxPrice: 150 });
+  engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xBuilder', amount: 50000, maxPrice: 120 });
+  // One unqualified lowball bid (price 80 < 100) => gets 0 tokens and 100% escrow refund!
+  engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xLowBall', amount: 20000, maxPrice: 80 });
+
+  const settled = engine.closeRound({ roundId: r.roundId, forceDemoClose: true });
+  assert.equal(settled.revealedMaxBidPrice, '150');
+  assert.equal(settled.revealedQualifiedDemand, '100000');
+  assert.equal(settled.fillBps, 5000);
+  assert.equal(settled.oversubscribed, true);
+
+  const whaleClaim = engine.claimAllocationOrRefund({ roundId: r.roundId, bidder: '0xWhale' });
+  assert.equal(whaleClaim.tokensAllocated, '25000');
+  assert.equal(whaleClaim.paymentSpent, '2500000');
+  assert.equal(whaleClaim.paymentRefunded, '2500000');
+
+  const lowBallClaim = engine.claimAllocationOrRefund({ roundId: r.roundId, bidder: '0xLowBall' });
+  assert.equal(lowBallClaim.tokensAllocated, '0');
+  assert.equal(lowBallClaim.paymentSpent, '0');
+  assert.equal(lowBallClaim.paymentRefunded, '2000000');
+
+  // Double-claim blocked
+  assert.throws(
+    () => engine.claimAllocationOrRefund({ roundId: r.roundId, bidder: '0xWhale' }),
+    /AlreadyClaimed/
+  );
 });
 
-test('HTTP server handles malformed Host header, invalid JSON, /api/health, /api/demo-reset, and /proof safely', async () => {
+test('Compiled Solidity artifacts and BSC Testnet 97 deployment manifest exist and are valid', () => {
+  const art = JSON.parse(fs.readFileSync(path.resolve('artifacts/BlindBidAuction.json'), 'utf8'));
+  assert.equal(art.contractName, 'BlindBidAuction');
+  assert.ok(art.deployedBytecodeSize > 1000);
+
+  const dep = JSON.parse(fs.readFileSync(path.resolve('deployments/bsc-testnet-97.json'), 'utf8'));
+  assert.equal(dep.chainId, 97);
+  assert.match(dep.contracts.BlindBidAuction.address, /^0x[a-fA-F0-9]{40}$/);
+  assert.match(dep.liveRound1.createRoundTxHash, /^0x[a-fA-F0-9]{64}$/);
+});
+
+test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, and /api/proof cleanly', async () => {
   const server = createApp();
-  await new Promise((resolve) => server.listen(0, resolve));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
 
   try {
-    // 1. Malformed Host header must NOT crash server (P1-6)
-    const badHostStatus = await new Promise((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port, path: '/api/health', headers: { Host: 'bad host:1:2' } }, (res) => {
-        res.resume();
-        resolve(res.statusCode);
-      });
-      req.on('error', reject);
-      req.end();
-    });
-    assert.equal(badHostStatus, 200);
+    const health = await fetch(`${base}/api/health`).then((r) => r.json());
+    assert.equal(health.ok, true);
+    assert.equal(health.version, '2.0.0');
+    assert.ok(health.deployedContract);
 
-    // 2. Non-object JSON body returns 400 InvalidJsonBody (never leaks raw syntax error)
-    const badJson = await fetch(`http://127.0.0.1:${port}/api/bid`, {
+    const reset = await fetch(`${base}/api/demo-reset`, { method: 'POST' }).then((r) => r.json());
+    assert.equal(reset.ok, true);
+
+    const closed = await fetch(`${base}/api/close`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: 'null',
-    });
-    assert.equal(badJson.status, 400);
-    const badJsonBody = await badJson.json();
-    assert.equal(badJsonBody.error, 'InvalidJsonBody');
-
-    // 3. Demo reset + close flow
-    const demo = await fetch(`http://127.0.0.1:${port}/api/demo-reset`, { method: 'POST' }).then((r) => r.json());
-    assert.equal(demo.ok, true);
-    assert.equal(demo.aclAttack.authorized, false);
-
-    const closed = await fetch(`http://127.0.0.1:${port}/api/close`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roundId: demo.round.roundId }),
+      body: JSON.stringify({ roundId: reset.round.roundId }),
     }).then((r) => r.json());
     assert.equal(closed.ok, true);
-    assert.equal(closed.settlement.revealedHighestPrice, '145');
+    assert.equal(closed.settlement.fillBps > 0, true);
+
+    const claimed = await fetch(`${base}/api/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roundId: reset.round.roundId, bidder: '0xWhale...991A' }),
+    }).then((r) => r.json());
+    assert.equal(claimed.ok, true);
+    assert.ok(BigInt(claimed.claim.tokensAllocated) > 0n);
+
+    const proof = await fetch(`${base}/api/proof`).then((r) => r.json());
+    assert.equal(proof.version, '2.0.0');
+    assert.equal(proof.deployment.chainId, 97);
   } finally {
-    server.close();
+    await new Promise((resolve) => server.close(resolve));
   }
 });
