@@ -199,6 +199,67 @@ test('Audit v2.1.0 regression: creator withdrawUnsold() safely recovers unsold s
   assert.equal(claim.tokensAllocated, '30000');
 });
 
+test('Audit v2.2.0 regression: uniformEscrow flat bond, exact pro-rata division, and emergencyCancelStuckRound', () => {
+  const engine = new BlindBidEngine();
+  const now = Date.now();
+  const r = engine.createRound({
+    creator: '0xCreator',
+    title: 'Uniform Bond & Exact Pro-Rata',
+    totalSupply: 50000,
+    clearingPrice: 100,
+    durationSeconds: 600,
+    maxBidders: 50,
+    uniformEscrow: true,
+    now,
+  });
+
+  // Non-uniform deposit rejected
+  assert.throws(
+    () =>
+      engine.submitEncryptedBid({
+        roundId: r.roundId,
+        bidder: '0xAlice',
+        amount: 25000,
+        maxPrice: 150,
+        paymentEscrow: 2500000,
+        now,
+      }),
+    /InvalidUniformDeposit/
+  );
+
+  // Supply=50,000, Demand=75,000 => exact pro-rata gives 33,333 + 16,666 = 49,999 (instead of fillBps=6666 -> 49,995)
+  engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xAlice', amount: 50000, maxPrice: 150, paymentEscrow: 5000000, now });
+  engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xBob', amount: 25000, maxPrice: 120, paymentEscrow: 5000000, now });
+  engine.closeRound({ roundId: r.roundId, forceDemoClose: true });
+
+  const cAlice = engine.claimAllocationOrRefund({ roundId: r.roundId, bidder: '0xAlice' });
+  const cBob = engine.claimAllocationOrRefund({ roundId: r.roundId, bidder: '0xBob' });
+  assert.equal(cAlice.tokensAllocated, '33333');
+  assert.equal(cBob.tokensAllocated, '16666');
+
+  // Stuck round emergency cancel after closeTime + 7 days
+  const stuck = engine.createRound({
+    creator: '0xCreator',
+    title: 'Stuck KMS Escape Hatch',
+    totalSupply: 10000,
+    clearingPrice: 100,
+    durationSeconds: 60,
+    uniformEscrow: true,
+    now,
+  });
+  assert.throws(
+    () => engine.emergencyCancelStuckRound({ roundId: stuck.roundId, caller: '0xAnyone', now: now + 120_000 }),
+    /GracePeriodNotElapsed/
+  );
+  const cancelled = engine.emergencyCancelStuckRound({
+    roundId: stuck.roundId,
+    caller: '0xAnyone',
+    now: now + 60_000 + 7 * 24 * 60 * 60 * 1000 + 1000,
+  });
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.supplyReturned, '10000');
+});
+
 test('Compiled Solidity artifacts, Standard JSON Input, Zama Relayer SDK, and BSC Testnet 97 manifest are valid', () => {
   const art = JSON.parse(fs.readFileSync(path.resolve('artifacts/BlindBidAuction.json'), 'utf8'));
   assert.equal(art.contractName, 'BlindBidAuction');
@@ -206,6 +267,7 @@ test('Compiled Solidity artifacts, Standard JSON Input, Zama Relayer SDK, and BS
   const fnNames = new Set(art.abi.filter((x) => x.type === 'function').map((x) => x.name));
   assert.ok(fnNames.has('requestBidClaimDecrypt'), 'ABI must include requestBidClaimDecrypt');
   assert.ok(fnNames.has('withdrawUnsold'), 'ABI must include withdrawUnsold');
+  assert.ok(fnNames.has('emergencyCancelStuckRound'), 'ABI must include emergencyCancelStuckRound');
 
   const stdIn = JSON.parse(fs.readFileSync(path.resolve('artifacts/BlindBidAuction.standard-input.json'), 'utf8'));
   assert.equal(stdIn.language, 'Solidity');
@@ -231,7 +293,7 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
   try {
     const health = await fetch(`${base}/api/health`).then((r) => r.json());
     assert.equal(health.ok, true);
-    assert.equal(health.version, '2.1.1');
+    assert.equal(health.version, '2.2.0');
     assert.equal(health.zamaRelayerSdkInstalled, true);
     assert.ok(health.deployedContract);
 
@@ -255,7 +317,7 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
     assert.ok(BigInt(claimed.claim.tokensAllocated) > 0n);
 
     const proof = await fetch(`${base}/api/proof`).then((r) => r.json());
-    assert.equal(proof.version, '2.1.1');
+    assert.equal(proof.version, '2.2.0');
     assert.equal(proof.deployment.chainId, 97);
     assert.equal(proof.zamaRelayerSdk.installed, true);
   } finally {

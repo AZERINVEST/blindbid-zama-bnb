@@ -79,6 +79,8 @@ const KNOWN_ERRORS = new Set([
   'NoBidFound',
   'AlreadyClaimed',
   'InsufficientEscrow',
+  'InvalidUniformDeposit',
+  'GracePeriodNotElapsed',
   'OnlyCreator',
   'NothingToWithdraw',
   'InvalidParameters',
@@ -161,16 +163,26 @@ export function createApp() {
   });
 
   function checkRateLimit(req) {
+    // Use rightmost X-Forwarded-For entry appended by trusted Render reverse proxy (client cannot spoof)
     const xff = req.headers['x-forwarded-for'];
-    const clientIp = typeof xff === 'string' && xff.trim()
-      ? xff.split(',')[0].trim()
-      : String(req.socket?.remoteAddress || 'unknown');
-    const ip = clientIp;
+    let clientIp = String(req.socket?.remoteAddress || 'unknown');
+    if (typeof xff === 'string' && xff.trim()) {
+      const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) clientIp = parts[parts.length - 1];
+    }
     const now = Date.now();
-    const entry = rateBuckets.get(ip);
+    const entry = rateBuckets.get(clientIp);
     if (!entry || now > entry.resetAt) {
-      if (rateBuckets.size > 500) rateBuckets.clear();
-      rateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+      if (rateBuckets.size >= 500) {
+        for (const [k, v] of rateBuckets) {
+          if (now > v.resetAt) rateBuckets.delete(k);
+        }
+        if (rateBuckets.size >= 500) {
+          const oldestKey = rateBuckets.keys().next().value;
+          rateBuckets.delete(oldestKey);
+        }
+      }
+      rateBuckets.set(clientIp, { count: 1, resetAt: now + 60_000 });
       return true;
     }
     entry.count += 1;
@@ -232,7 +244,7 @@ export function createApp() {
         return sendJson(res, 200, {
           ok: true,
           service: 'blindbid-zama-bnb',
-          version: '2.1.1',
+          version: '2.2.0',
           chain: 'BSC Testnet (Chain ID 97)',
           fheLibrary: '@fhevm/solidity@0.14.9 (ZamaBscConfig)',
           zamaRelayerSdkInstalled: true,
@@ -350,7 +362,7 @@ export function createApp() {
         const liveChain = await fetchLiveChainProof();
         return sendJson(res, 200, {
           project: 'BlindBid — Confidential Sealed-Bid Launchpad & Pro-Rata OTC Desk (Zama FHE)',
-          version: '2.1.1',
+          version: '2.2.0',
           hackathon: 'BNB Chain Privacy Hackathon — Zama Track ($10,000 cUSDT)',
           targetNetwork: 'BNB Smart Chain Testnet (Chain ID 97)',
           contractSource: 'contracts/BlindBidAuction.sol',
@@ -361,18 +373,18 @@ export function createApp() {
           deployment: DEPLOYMENT,
           liveOnChainVerification: liveChain,
           auditChecksPassed: [
-            'Deployed & live-verified on BSC Testnet (Chain ID 97) with 50,000 mAURA escrowed in Round #1',
-            'KMS-compatible claim decrypt flow (v2.1.1): requestBidClaimDecrypt() calls FHE.makePubliclyDecryptable(b.qualifiedAmount) post-settlement so Zama KMS can sign claim proofs while raw bid amount/maxPrice stay private',
-            'Anti-1-wei escrow griefing (v2.1.0): reverts if paymentEscrow < clearingPrice and homomorphically caps bidAmount via FHE.min(bidAmount, maxFundableUnits) before demand aggregation',
-            'Safe creator withdrawUnsold() (v2.1.0): recovers guaranteed unsold supply immediately post-settlement and sweeps pro-rata rounding dust once claimedCount == bidCount without starving winners',
-            'Zero-quantity bid poisoning blocked homomorphically: FHE.gt(fundableAmount, 0)',
-            'Cumulative euint64 overflow mathematically prevented: maxBidders (2..500) & totalSupply <= uint64.max / maxBidders',
-            'Complete pro-rata economic settlement: seller token escrow, bidder mCUSDT escrow, KMS-verified winner claim & automatic unused refund (nonReentrant)',
-            'Zama Relayer SDK (@zama-fhe/relayer-sdk) wired with official BSC Testnet (97) ACL/Coprocessor/KMSVerifier addresses + Standard JSON Input artifact for BscScan verification',
+            'Deployed & Sourcify exact_match verified on BSC Testnet (Chain ID 97) with live on-chain E2E FHE proof in deployment manifest',
+            'Uniform flat-bond escrow mode (v2.2.0): uniformEscrow enforces identical deposit across all bidders so plaintext ERC-20 deposits do not leak bidAmount',
+            'Permissionless emergencyCancelStuckRound() (v2.2.0): unlocks 100% refunds after closeTime + 7 days if KMS settlement never completes',
+            'Exact pro-rata division (v2.2.0): qualifiedAmount * totalSupply / revealedQualifiedDemand eliminates fillBps rounding loss; balance-delta ERC-20 accounting guards against fee-on-transfer tokens',
+            'KMS-compatible claim decrypt flow: requestBidClaimDecrypt() calls FHE.makePubliclyDecryptable(b.qualifiedAmount) post-settlement while raw bid amount/maxPrice stay private',
+            'Anti-1-wei escrow griefing: reverts if actualDeposit < clearingPrice and homomorphically caps bidAmount via FHE.min(bidAmount, maxFundableUnits)',
+            'Safe creator withdrawUnsold() + cumulative euint64 overflow immunity (maxBidders 2..500)',
           ],
           honestDisclosure: {
-            onChainContracts: 'BlindBidAuction.sol v2.1.0 + MockERC20 (mAURA / mCUSDT) are genuinely deployed on BSC Testnet (97) with live RPC state verified above.',
-            interactiveDemoMode: 'LOCAL SIMULATION MIRROR — interactive #DEMO tab executes a deterministic JS mirror of BlindBidAuction.sol v2.1.0 invariants (including local-only forced close and unauthenticated mock labels) for zero-gas judge testing.',
+            onChainContracts: 'BlindBidAuction.sol v2.2.0 + MockERC20 (mAURA / mCUSDT) are genuinely deployed on BSC Testnet (97) with live RPC state verified above.',
+            interactiveDemoMode: 'LOCAL SIMULATION MIRROR — interactive #DEMO tab executes a deterministic JS mirror of BlindBidAuction.sol v2.2.0 invariants for zero-gas judge testing.',
+            privacyTradeoffs: 'In non-uniform ERC-20 rounds, plaintext escrow bounds bidAmount; enabling uniformEscrow hides bidAmount behind a flat bond. Aggregate reveal (maxBidPrice + qualifiedDemand) allows 2-bidder subtraction inference; rounds should target >= 3 bidders for anonymity-set privacy.',
           },
         });
       }
@@ -401,6 +413,6 @@ export function createApp() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const server = createApp();
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[BlindBid v2.1.1] Running on http://0.0.0.0:${PORT}`);
+    console.log(`[BlindBid v2.2.0] Running on http://0.0.0.0:${PORT}`);
   });
 }

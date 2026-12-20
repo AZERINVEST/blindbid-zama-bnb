@@ -1,14 +1,16 @@
 {
   "name": "blindbid-zama-bnb",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "description": "BlindBid — Confidential Sealed-Bid Token Launchpad & Pro-Rata OTC Allocation Desk using Zama FHE on BSC Testnet (BNB Chain Privacy Hackathon)",
   "type": "module",
   "license": "MIT",
   "scripts": {
     "start": "node src/server.mjs",
+    "pretest": "npm run compile",
     "test": "node --test test/*.test.mjs",
     "compile": "node scripts/compile.mjs",
-    "deploy:bsc-testnet": "node scripts/deploy-bsc-testnet.mjs"
+    "deploy:bsc-testnet": "node scripts/deploy-bsc-testnet.mjs",
+    "e2e:bsc-testnet": "node scripts/e2e-bsc-testnet.mjs"
   },
   "devDependencies": {
     "@fhevm/solidity": "0.14.9",

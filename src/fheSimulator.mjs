@@ -1,10 +1,29 @@
 import crypto from 'node:crypto';
 
 const MAX_UINT64 = (1n << 64n) - 1n;
+const MAX_UINT256 = (1n << 256n) - 1n;
 const MAX_ROUNDS = 50;
 const MIN_BIDDERS_CAP = 2;
 const MAX_BIDDERS_CAP = 500;
 const BPS_DENOMINATOR = 10_000n;
+const SETTLEMENT_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function parseUint256(val, fieldName) {
+  if (typeof val === 'bigint') {
+    if (val < 0n || val > MAX_UINT256) throw new Error(`InvalidParameters: ${fieldName} out of uint256 range`);
+    return val;
+  }
+  if (typeof val === 'number') {
+    if (!Number.isSafeInteger(val) || val < 0) throw new Error(`InvalidParameters: ${fieldName} must be a non-negative integer`);
+    return BigInt(val);
+  }
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const b = BigInt(val.trim());
+    if (b < 0n || b > MAX_UINT256) throw new Error(`InvalidParameters: ${fieldName} out of uint256 range`);
+    return b;
+  }
+  throw new Error(`InvalidParameters: ${fieldName} must be a non-negative integer`);
+}
 
 function parseUint64(val, fieldName) {
   if (typeof val === 'bigint') {
@@ -53,6 +72,7 @@ export class BlindBidEngine {
     clearingPrice,
     durationSeconds,
     maxBidders = 200,
+    uniformEscrow = false,
     now = Date.now(),
   } = {}) {
     if (typeof creator !== 'string' || !creator.trim()) throw new Error('InvalidParameters');
@@ -101,6 +121,8 @@ export class BlindBidEngine {
       totalProceedsCollected: 0n,
       unsoldWithdrawnAmount: 0n,
       unsoldWithdrawn: false,
+      uniformEscrow: Boolean(uniformEscrow),
+      requiredUniformDeposit: uniformEscrow ? supply * price : 0n,
       maxBidPriceHandle: this._commitmentHandle('maxprice', 0, roundId),
       qualifiedDemandHandle: this._commitmentHandle('demand', 0, roundId),
     };
@@ -132,8 +154,13 @@ export class BlindBidEngine {
 
     const bidAmount = parseUint64(amount, 'amount');
     const bidPrice = parseUint64(maxPrice, 'maxPrice');
-    const defaultEscrow = bidAmount > 0n ? bidAmount * r.clearingPrice : r.clearingPrice;
-    const escrowDeposit = paymentEscrow !== undefined ? parseUint64(paymentEscrow, 'paymentEscrow') : defaultEscrow;
+    const defaultEscrow = r.uniformEscrow
+      ? r.requiredUniformDeposit
+      : (bidAmount > 0n ? bidAmount * r.clearingPrice : r.clearingPrice);
+    const escrowDeposit = paymentEscrow !== undefined ? parseUint256(paymentEscrow, 'paymentEscrow') : defaultEscrow;
+    if (r.uniformEscrow && escrowDeposit !== r.requiredUniformDeposit) {
+      throw new Error('InvalidUniformDeposit');
+    }
 
     // Mirror BlindBidAuction.sol v2.1.0 anti-1-wei escrow griefing:
     // Deposit must cover at least 1 unit at clearingPrice, and bidAmount is capped homomorphically
@@ -265,7 +292,15 @@ export class BlindBidEngine {
     b.claimed = true;
     r.claimedCount += 1;
 
-    let allocated = (b.qualifiedAmount * r.fillBps) / BPS_DENOMINATOR;
+    // Mirror v2.2.0 exact pro-rata division (no fillBps truncation loss)
+    let allocated = 0n;
+    if (r.qualifiedDemand === 0n) {
+      allocated = 0n;
+    } else if (r.qualifiedDemand <= r.totalSupply) {
+      allocated = b.qualifiedAmount;
+    } else {
+      allocated = (b.qualifiedAmount * r.totalSupply) / r.qualifiedDemand;
+    }
     const remaining = r.totalSupply - r.totalAllocatedTokens - r.unsoldWithdrawnAmount;
     if (allocated > remaining) allocated = remaining;
 
@@ -319,6 +354,25 @@ export class BlindBidEngine {
       withdrawnAmount: withdrawable.toString(),
       totalUnsoldWithdrawn: r.unsoldWithdrawnAmount.toString(),
       allBiddersClaimed: r.claimedCount === r.bids.size,
+      simulatedMode: true,
+    };
+  }
+
+  emergencyCancelStuckRound({ roundId, caller, now = Date.now() } = {}) {
+    const r = this.rounds.get(roundId);
+    if (!r) throw new Error('RoundNotFound');
+    if (r.cancelled) throw new Error('RoundIsCancelled');
+    if (r.settled) throw new Error('RoundAlreadySettled');
+    if (now <= r.closeTime + SETTLEMENT_GRACE_MS) throw new Error('GracePeriodNotElapsed');
+
+    r.cancelled = true;
+    r.unsoldWithdrawn = true;
+    r.unsoldWithdrawnAmount = r.totalSupply;
+    return {
+      roundId,
+      caller: String(caller || 'anyone').trim(),
+      supplyReturned: r.totalSupply.toString(),
+      cancelled: true,
       simulatedMode: true,
     };
   }
