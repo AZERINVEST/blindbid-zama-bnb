@@ -118,6 +118,7 @@ contract BlindBidAuction is ZamaBscConfig {
         uint256 paymentSpent,
         uint256 paymentRefunded
     );
+    event BidClaimDecryptRequested(uint256 indexed roundId, address indexed bidder);
     event RoundCancelled(uint256 indexed roundId, address indexed creator, uint256 supplyReturned);
     event CancelledRefundClaimed(uint256 indexed roundId, address indexed bidder, uint256 refundAmount);
     event UnsoldSupplyWithdrawn(uint256 indexed roundId, address indexed creator, uint256 amount);
@@ -364,6 +365,25 @@ contract BlindBidAuction is ZamaBscConfig {
     }
 
     /**
+     * @notice Bidder authorizes KMS public decryption of ONLY their `qualifiedAmount` handle
+     *         after settlement so Zama KMS can issue a signed decryption proof for claimAllocationOrRefund().
+     *         Raw `amount` and `maxPrice` ciphertexts remain strictly private (never publicly decryptable).
+     */
+    function requestBidClaimDecrypt(uint256 roundId) external {
+        Round storage r = rounds[roundId];
+        if (r.creator == address(0)) revert RoundNotFound();
+        if (r.cancelled) revert RoundIsCancelled();
+        if (!r.settled) revert RoundNotSettled();
+
+        EncryptedBid storage b = bids[roundId][msg.sender];
+        if (!b.exists) revert NoBidFound();
+        if (b.claimed) revert AlreadyClaimed();
+
+        FHE.makePubliclyDecryptable(b.qualifiedAmount);
+        emit BidClaimDecryptRequested(roundId, msg.sender);
+    }
+
+    /**
      * @notice Bidder proves their own KMS-decrypted qualifiedAmount, claims pro-rata saleToken
      *         allocation, settles paymentToken to creator, and receives automatic unused escrow refund.
      */
@@ -455,7 +475,7 @@ contract BlindBidAuction is ZamaBscConfig {
         Round storage r = rounds[roundId];
         if (r.creator == address(0)) revert RoundNotFound();
         if (msg.sender != r.creator) revert OnlyCreator();
-        if (r.closed || r.cancelled) revert RoundAlreadyClosed();
+        if (r.closed || r.cancelled || block.timestamp >= r.closeTime) revert RoundAlreadyClosed();
 
         r.cancelled = true;
         r.unsoldWithdrawn = true;

@@ -1,39 +1,39 @@
 {
-  "version": "2.1.0",
+  "version": "2.1.1",
   "network": "BNB Smart Chain Testnet",
   "chainId": 97,
   "rpcUrl": "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
-  "deployedAt": "2026-12-20T14:26:19.457Z",
+  "deployedAt": "2026-12-20T14:30:19.532Z",
   "deployer": "0x938cdF624C3e0A1Bf0406b01Ae4d90780b0833e4",
   "compiler": "0.8.28+commit.7893614a.Emscripten.clang",
   "fhevmSolidity": "0.14.9",
   "contracts": {
     "BlindBidAuction": {
-      "address": "0xf9e98d34b5201ba4662396ad5c8f6567dfadfd6a",
-      "txHash": "0x5b69ece9124d144c3bb2763f7ad121e7fe2fff18f309ae8beab039afc26d4730",
-      "blockNumber": 149592561,
-      "bscscanUrl": "https://testnet.bscscan.com/address/0xf9e98d34b5201ba4662396ad5c8f6567dfadfd6a",
-      "txUrl": "https://testnet.bscscan.com/tx/0x5b69ece9124d144c3bb2763f7ad121e7fe2fff18f309ae8beab039afc26d4730"
+      "address": "0x14aa5fafd5ba3dfda938b2168b80e69a1e7f58e8",
+      "txHash": "0x0453c6d60920ccddeaf0586bd4ec2fbc5153a6acc671e16b2a2fec7f5edc94cb",
+      "blockNumber": 149593093,
+      "bscscanUrl": "https://testnet.bscscan.com/address/0x14aa5fafd5ba3dfda938b2168b80e69a1e7f58e8",
+      "txUrl": "https://testnet.bscscan.com/tx/0x0453c6d60920ccddeaf0586bd4ec2fbc5153a6acc671e16b2a2fec7f5edc94cb"
     },
     "SaleToken_mAURA": {
-      "address": "0xcaefd631baab4c22e77af86fca712db456277890",
-      "txHash": "0xdacd5adf7e786a6ddee675dc1621f5e24f0561bbabc4db8850c76991435969e5",
-      "blockNumber": 149592547,
-      "bscscanUrl": "https://testnet.bscscan.com/address/0xcaefd631baab4c22e77af86fca712db456277890"
+      "address": "0x8ec52c4c3ef0e92be29fae966a943cb5f38a8e5c",
+      "txHash": "0x6c62218618c43f2fc398111a789a9928886864c113975e6506e8abdbef2b93f9",
+      "blockNumber": 149593078,
+      "bscscanUrl": "https://testnet.bscscan.com/address/0x8ec52c4c3ef0e92be29fae966a943cb5f38a8e5c"
     },
     "PaymentToken_mCUSDT": {
-      "address": "0x8d50c28e1ce8540c27109731c7edee6c0e117e43",
-      "txHash": "0x933dd68e42032d34e0db83ef32c69f4b983d2128baa2424d1b06e51c70972a7e",
-      "blockNumber": 149592558,
-      "bscscanUrl": "https://testnet.bscscan.com/address/0x8d50c28e1ce8540c27109731c7edee6c0e117e43"
+      "address": "0x1ef8ee58506b39f09b1f58ad21b20c19fd60c36f",
+      "txHash": "0xd842cbc27c69bae2013dd8afc6d20457759dfdd20c62f01e41176568e4058fde",
+      "blockNumber": 149593090,
+      "bscscanUrl": "https://testnet.bscscan.com/address/0x1ef8ee58506b39f09b1f58ad21b20c19fd60c36f"
     }
   },
   "liveRound1": {
     "roundId": 1,
-    "approveTxHash": "0x4bc701765b1f0dfa50be6e76d896f2a8adda9c36c368c502ca5d2b3f79daa308",
-    "createRoundTxHash": "0xae0f73279a97f7065c458e97edea7a5cb602d684df61d37c74bdce6a2f0dd44a",
-    "createRoundTxUrl": "https://testnet.bscscan.com/tx/0xae0f73279a97f7065c458e97edea7a5cb602d684df61d37c74bdce6a2f0dd44a",
-    "blockNumber": 149592585,
+    "approveTxHash": "0xbb7ff9708807f71a56ec139bd6b11ca5447a0a746f8520d42e4de8f14059f05c",
+    "createRoundTxHash": "0xb12995365aba36b4a90841c32e1c1bc7c6e068d2e767952223c97a15b1a4e2dc",
+    "createRoundTxUrl": "https://testnet.bscscan.com/tx/0xb12995365aba36b4a90841c32e1c1bc7c6e068d2e767952223c97a15b1a4e2dc",
+    "blockNumber": 149593118,
     "escrowedSaleTokens": "50000",
     "clearingPrice": "100",
     "maxBidders": 200

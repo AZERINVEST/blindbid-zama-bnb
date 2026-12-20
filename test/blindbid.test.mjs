@@ -203,6 +203,9 @@ test('Compiled Solidity artifacts, Standard JSON Input, Zama Relayer SDK, and BS
   const art = JSON.parse(fs.readFileSync(path.resolve('artifacts/BlindBidAuction.json'), 'utf8'));
   assert.equal(art.contractName, 'BlindBidAuction');
   assert.ok(art.deployedBytecodeSize > 1000);
+  const fnNames = new Set(art.abi.filter((x) => x.type === 'function').map((x) => x.name));
+  assert.ok(fnNames.has('requestBidClaimDecrypt'), 'ABI must include requestBidClaimDecrypt');
+  assert.ok(fnNames.has('withdrawUnsold'), 'ABI must include withdrawUnsold');
 
   const stdIn = JSON.parse(fs.readFileSync(path.resolve('artifacts/BlindBidAuction.standard-input.json'), 'utf8'));
   assert.equal(stdIn.language, 'Solidity');
@@ -228,7 +231,7 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
   try {
     const health = await fetch(`${base}/api/health`).then((r) => r.json());
     assert.equal(health.ok, true);
-    assert.equal(health.version, '2.1.0');
+    assert.equal(health.version, '2.1.1');
     assert.equal(health.zamaRelayerSdkInstalled, true);
     assert.ok(health.deployedContract);
 
@@ -252,7 +255,7 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
     assert.ok(BigInt(claimed.claim.tokensAllocated) > 0n);
 
     const proof = await fetch(`${base}/api/proof`).then((r) => r.json());
-    assert.equal(proof.version, '2.1.0');
+    assert.equal(proof.version, '2.1.1');
     assert.equal(proof.deployment.chainId, 97);
     assert.equal(proof.zamaRelayerSdk.installed, true);
   } finally {

@@ -108,13 +108,16 @@
     .btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
     button.primary {
       background: var(--accent);
-      color: #041311;
+      color: #FFFFFF;
       border: 0;
       border-radius: 8px;
       padding: 9px 16px;
       font-weight: 600;
       cursor: pointer;
       font-size: 13px;
+    }
+    [data-theme="dark"] button.primary {
+      color: #041311;
     }
     button.secondary {
       background: transparent;

@@ -138,11 +138,11 @@ async function fetchLiveChainProof() {
     };
     cachedChainProofAt = now;
     return cachedChainProof;
-  } catch (err) {
+  } catch {
     return {
       liveRpcVerified: false,
       checkedAt: new Date().toISOString(),
-      rpcError: err?.shortMessage || err?.message || 'RPC unavailable',
+      rpcError: 'BSC Testnet RPC temporarily unavailable',
     };
   }
 }
@@ -161,7 +161,11 @@ export function createApp() {
   });
 
   function checkRateLimit(req) {
-    const ip = String(req.socket?.remoteAddress || 'unknown');
+    const xff = req.headers['x-forwarded-for'];
+    const clientIp = typeof xff === 'string' && xff.trim()
+      ? xff.split(',')[0].trim()
+      : String(req.socket?.remoteAddress || 'unknown');
+    const ip = clientIp;
     const now = Date.now();
     const entry = rateBuckets.get(ip);
     if (!entry || now > entry.resetAt) {
@@ -228,7 +232,7 @@ export function createApp() {
         return sendJson(res, 200, {
           ok: true,
           service: 'blindbid-zama-bnb',
-          version: '2.1.0',
+          version: '2.1.1',
           chain: 'BSC Testnet (Chain ID 97)',
           fheLibrary: '@fhevm/solidity@0.14.9 (ZamaBscConfig)',
           zamaRelayerSdkInstalled: true,
@@ -346,7 +350,7 @@ export function createApp() {
         const liveChain = await fetchLiveChainProof();
         return sendJson(res, 200, {
           project: 'BlindBid — Confidential Sealed-Bid Launchpad & Pro-Rata OTC Desk (Zama FHE)',
-          version: '2.1.0',
+          version: '2.1.1',
           hackathon: 'BNB Chain Privacy Hackathon — Zama Track ($10,000 cUSDT)',
           targetNetwork: 'BNB Smart Chain Testnet (Chain ID 97)',
           contractSource: 'contracts/BlindBidAuction.sol',
@@ -358,6 +362,7 @@ export function createApp() {
           liveOnChainVerification: liveChain,
           auditChecksPassed: [
             'Deployed & live-verified on BSC Testnet (Chain ID 97) with 50,000 mAURA escrowed in Round #1',
+            'KMS-compatible claim decrypt flow (v2.1.1): requestBidClaimDecrypt() calls FHE.makePubliclyDecryptable(b.qualifiedAmount) post-settlement so Zama KMS can sign claim proofs while raw bid amount/maxPrice stay private',
             'Anti-1-wei escrow griefing (v2.1.0): reverts if paymentEscrow < clearingPrice and homomorphically caps bidAmount via FHE.min(bidAmount, maxFundableUnits) before demand aggregation',
             'Safe creator withdrawUnsold() (v2.1.0): recovers guaranteed unsold supply immediately post-settlement and sweeps pro-rata rounding dust once claimedCount == bidCount without starving winners',
             'Zero-quantity bid poisoning blocked homomorphically: FHE.gt(fundableAmount, 0)',
@@ -396,6 +401,6 @@ export function createApp() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const server = createApp();
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[BlindBid v2.1.0] Running on http://0.0.0.0:${PORT}`);
+    console.log(`[BlindBid v2.1.1] Running on http://0.0.0.0:${PORT}`);
   });
 }
