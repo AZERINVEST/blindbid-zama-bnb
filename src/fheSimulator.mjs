@@ -24,10 +24,11 @@ function parseUint64(val, fieldName) {
 }
 
 /**
- * Deterministic local mirror of BlindBidAuction.sol v2.0.0 invariants.
- * Mirrors: zero-quantity bid rejection (bidAmount > 0), cumulative euint64 overflow guard
- * (totalSupply <= uint64.max / maxBidders), payment escrow, pro-rata fillBps settlement,
- * winner allocation claims, automatic unused escrow refunds, and strict bidder ACL.
+ * Deterministic local mirror of BlindBidAuction.sol v2.1.0 invariants.
+ * Mirrors: anti-1-wei escrow griefing (homomorphic fundableAmount cap), zero-quantity bid
+ * rejection (fundableAmount > 0), cumulative euint64 overflow guard (totalSupply <= uint64.max / maxBidders),
+ * payment escrow, pro-rata fillBps settlement, winner allocation claims, automatic unused escrow refunds,
+ * safe creator withdrawUnsold() (guaranteed unsold + post-claim dust sweep), and strict bidder ACL.
  */
 export class BlindBidEngine {
   constructor() {
@@ -92,11 +93,14 @@ export class BlindBidEngine {
       settled: false,
       cancelled: false,
       bids: new Map(),
+      claimedCount: 0,
       maxBidPrice: 0n,
       qualifiedDemand: 0n,
       fillBps: 0n,
       totalAllocatedTokens: 0n,
       totalProceedsCollected: 0n,
+      unsoldWithdrawnAmount: 0n,
+      unsoldWithdrawn: false,
       maxBidPriceHandle: this._commitmentHandle('maxprice', 0, roundId),
       qualifiedDemandHandle: this._commitmentHandle('demand', 0, roundId),
     };
@@ -130,13 +134,19 @@ export class BlindBidEngine {
     const bidPrice = parseUint64(maxPrice, 'maxPrice');
     const defaultEscrow = bidAmount > 0n ? bidAmount * r.clearingPrice : r.clearingPrice;
     const escrowDeposit = paymentEscrow !== undefined ? parseUint64(paymentEscrow, 'paymentEscrow') : defaultEscrow;
-    if (escrowDeposit === 0n) throw new Error('InsufficientEscrow');
 
-    // Mirror BlindBidAuction.sol v2.0.0:
-    // (1) bidAmount > 0 (blocks zero-quantity highestPrice poisoning),
+    // Mirror BlindBidAuction.sol v2.1.0 anti-1-wei escrow griefing:
+    // Deposit must cover at least 1 unit at clearingPrice, and bidAmount is capped homomorphically
+    // to maxFundableUnits = min(totalSupply, paymentEscrow / clearingPrice).
+    const maxFundableRaw = escrowDeposit / r.clearingPrice;
+    if (maxFundableRaw === 0n) throw new Error('InsufficientEscrow');
+    const maxFundableUnits = maxFundableRaw > r.totalSupply ? r.totalSupply : maxFundableRaw;
+    const fundableAmount = bidAmount < maxFundableUnits ? bidAmount : maxFundableUnits;
+
+    // (1) fundableAmount > 0 (blocks zero-quantity highestPrice poisoning),
     // (2) bidPrice >= clearingPrice, (3) bidAmount <= totalSupply
-    const isQualified = bidAmount > 0n && bidPrice >= r.clearingPrice && bidAmount <= r.totalSupply;
-    const qualifiedAmount = isQualified ? bidAmount : 0n;
+    const isQualified = fundableAmount > 0n && bidPrice >= r.clearingPrice && bidAmount <= r.totalSupply;
+    const qualifiedAmount = isQualified ? fundableAmount : 0n;
     const qualifiedPrice = isQualified ? bidPrice : 0n;
 
     if (qualifiedPrice > r.maxBidPrice) {
@@ -172,6 +182,7 @@ export class BlindBidEngine {
       priceHandle,
       qualifiedHandle,
       paymentEscrow: escrowDeposit.toString(),
+      maxFundableUnits: maxFundableUnits.toString(),
       bidCount: r.bids.size,
       simulatedMode: true,
     };
@@ -252,9 +263,10 @@ export class BlindBidEngine {
     if (b.claimed) throw new Error('AlreadyClaimed');
 
     b.claimed = true;
+    r.claimedCount += 1;
 
     let allocated = (b.qualifiedAmount * r.fillBps) / BPS_DENOMINATOR;
-    const remaining = r.totalSupply - r.totalAllocatedTokens;
+    const remaining = r.totalSupply - r.totalAllocatedTokens - r.unsoldWithdrawnAmount;
     if (allocated > remaining) allocated = remaining;
 
     let cost = allocated * r.clearingPrice;
@@ -274,6 +286,39 @@ export class BlindBidEngine {
       paymentSpent: cost.toString(),
       paymentRefunded: refund.toString(),
       fillBps: Number(r.fillBps),
+      claimedCount: r.claimedCount,
+      bidCount: r.bids.size,
+      simulatedMode: true,
+    };
+  }
+
+  withdrawUnsold({ roundId, caller } = {}) {
+    const r = this.rounds.get(roundId);
+    if (!r) throw new Error('RoundNotFound');
+    if (String(caller || '').trim() !== r.creator) throw new Error('OnlyCreator');
+    if (r.cancelled) throw new Error('RoundIsCancelled');
+    if (!r.settled) throw new Error('RoundNotSettled');
+
+    let withdrawable = 0n;
+    if (r.claimedCount === r.bids.size) {
+      const unaccounted = r.totalSupply - r.totalAllocatedTokens;
+      withdrawable = unaccounted > r.unsoldWithdrawnAmount ? unaccounted - r.unsoldWithdrawnAmount : 0n;
+      r.unsoldWithdrawn = true;
+    } else {
+      const maxClaimable = r.qualifiedDemand < r.totalSupply ? r.qualifiedDemand : r.totalSupply;
+      const guaranteedUnsold = r.totalSupply - maxClaimable;
+      withdrawable = guaranteedUnsold > r.unsoldWithdrawnAmount ? guaranteedUnsold - r.unsoldWithdrawnAmount : 0n;
+    }
+
+    if (withdrawable === 0n) throw new Error('NothingToWithdraw');
+
+    r.unsoldWithdrawnAmount += withdrawable;
+    return {
+      roundId,
+      creator: r.creator,
+      withdrawnAmount: withdrawable.toString(),
+      totalUnsoldWithdrawn: r.unsoldWithdrawnAmount.toString(),
+      allBiddersClaimed: r.claimedCount === r.bids.size,
       simulatedMode: true,
     };
   }

@@ -1,6 +1,6 @@
 {
   "name": "blindbid-zama-bnb",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "BlindBid — Confidential Sealed-Bid Token Launchpad & Pro-Rata OTC Allocation Desk using Zama FHE on BSC Testnet (BNB Chain Privacy Hackathon)",
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "solc": "^0.8.28"
   },
   "dependencies": {
+    "@zama-fhe/relayer-sdk": "^0.4.5",
     "viem": "^2.58.14"
   }
 }

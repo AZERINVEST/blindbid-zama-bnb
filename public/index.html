@@ -189,6 +189,8 @@
       <div class="btn-row">
         <button id="btn-demo" class="primary" type="button">1-Click #DEMO: Run Encrypted Batch</button>
         <button id="btn-close" class="secondary" type="button">Close Round &amp; Reveal Clearing Telemetry</button>
+        <button id="btn-claim" class="secondary" type="button">Claim Winner Allocation (Whale)</button>
+        <button id="btn-withdraw" class="secondary" type="button">Withdraw Unsold (Creator)</button>
       </div>
 
       <div id="status-banner" class="banner ok">Ready — click 1-Click #DEMO to run 3 simulated sealed bids (Whale, Builder, Sub-floor) + live ACL isolation test.</div>
@@ -206,18 +208,22 @@
 
       <div class="panel" style="margin-top:20px;">
         <h2>Submit a Simulated Sealed Bid (Active Round: <span id="active-round-label">#1</span>)</h2>
-        <div class="field">
+        <div class="field" style="grid-template-columns: 1.2fr 0.9fr 0.9fr 1fr auto;">
           <div>
             <label for="in-bidder">Mock Bidder Address</label>
             <input id="in-bidder" value="0xYou...AURA" placeholder="0xBidder" />
           </div>
           <div>
-            <label for="in-amount">Bid Amount (tokens, max 50000)</label>
+            <label for="in-amount">Bid Amount (max 50000)</label>
             <input id="in-amount" type="number" min="0" step="1" value="12000" />
           </div>
           <div>
-            <label for="in-price">Max Price (cUSDT cents, floor 100)</label>
+            <label for="in-price">Max Price (floor 100)</label>
             <input id="in-price" type="number" min="0" step="1" value="160" />
+          </div>
+          <div>
+            <label for="in-escrow">Payment Escrow (optional)</label>
+            <input id="in-escrow" type="number" min="0" step="1" placeholder="Auto (amount * 100)" />
           </div>
           <button id="btn-bid" class="primary" type="button">Encrypt &amp; Submit</button>
         </div>
@@ -290,11 +296,13 @@
 
     async function submitCustomBid() {
       try {
+        const rawEscrow = document.getElementById('in-escrow').value.trim();
         const payload = {
           roundId: currentRoundId,
           bidder: document.getElementById('in-bidder').value,
           amount: Number(document.getElementById('in-amount').value),
           maxPrice: Number(document.getElementById('in-price').value),
+          ...(rawEscrow !== '' ? { paymentEscrow: Number(rawEscrow) } : {}),
         };
         const { ok, data } = await apiJson('/api/bid', {
           method: 'POST',
@@ -326,6 +334,38 @@
       }
     }
 
+    async function claimWhaleAllocation() {
+      try {
+        const { ok, data } = await apiJson('/api/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roundId: currentRoundId, bidder: '0xWhale...991A' }),
+        });
+        document.getElementById('out-settlement').innerHTML = highlightJson(data);
+        setBanner(ok, ok
+          ? `Claimed ${data.claim.tokensAllocated} tokens for 0xWhale...991A (unused escrow refunded: ${data.claim.paymentRefunded}).`
+          : `Claim blocked: ${data.error || 'BadRequest'}`);
+      } catch {
+        setBanner(false, 'Network error while claiming allocation.');
+      }
+    }
+
+    async function withdrawUnsoldSupply() {
+      try {
+        const { ok, data } = await apiJson('/api/withdraw-unsold', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roundId: currentRoundId, caller: '0x71C0...A94E' }),
+        });
+        document.getElementById('out-settlement').innerHTML = highlightJson(data);
+        setBanner(ok, ok
+          ? `Creator withdrew ${data.withdrawal.withdrawnAmount} unsold tokens from Round #${currentRoundId}.`
+          : `Withdraw blocked: ${data.error || 'NothingToWithdraw'}`);
+      } catch {
+        setBanner(false, 'Network error while withdrawing unsold supply.');
+      }
+    }
+
     async function loadProof() {
       try {
         const { data } = await apiJson('/api/proof');
@@ -339,6 +379,8 @@
     document.getElementById('tab-proof').addEventListener('click', () => showTab('proof'));
     document.getElementById('btn-demo').addEventListener('click', runOneClickDemo);
     document.getElementById('btn-close').addEventListener('click', closeCurrentRound);
+    document.getElementById('btn-claim').addEventListener('click', claimWhaleAllocation);
+    document.getElementById('btn-withdraw').addEventListener('click', withdrawUnsoldSupply);
     document.getElementById('btn-bid').addEventListener('click', submitCustomBid);
     document.getElementById('btn-theme').addEventListener('click', () => {
       const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';

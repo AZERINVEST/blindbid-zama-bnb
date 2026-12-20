@@ -10,21 +10,26 @@ interface IERC20Minimal {
 }
 
 /**
- * @title BlindBidAuction (v2.0.0)
+ * @title BlindBidAuction (v2.1.0)
  * @notice Confidential Sealed-Bid Launchpad & Pro-Rata OTC Allocation Desk
  *         built for BNB Chain Privacy Hackathon (Zama FHE Track on BSC Testnet, Chain ID 97).
  *
- *         Hardened Security & Economic Invariants (v2.0.0 — Post-Audit):
+ *         Hardened Security & Economic Invariants (v2.1.0 — Final Audit Ready):
  *         1. Inherits ZamaBscConfig (fhevm/solidity 0.14.9) for BSC Testnet (97) FHE coprocessor & ACL.
  *         2. Seller deposits full `totalSupply` of `saleToken` into contract escrow at createRound().
  *         3. Cumulative euint64 overflow is MATHEMATICALLY IMPOSSIBLE:
  *            maxBidders is capped (2..500) AND totalSupply <= type(uint64).max / maxBidders.
- *         4. Zero-quantity bid poisoning blocked homomorphically:
- *            isQualified = (bidAmount > 0) AND (bidPrice >= fixedClearingPrice) AND (bidAmount <= totalSupply).
+ *         4. Anti-griefing homomorphic qualification (v2.1.0):
+ *            - Blocks 1-wei dust bids (paymentEscrowDeposit / clearingPrice >= 1 required).
+ *            - Caps encrypted bidAmount homomorphically to `maxFundableUnits = min(totalSupply, paymentEscrowDeposit / clearingPrice)`
+ *              via `FHE.min(bidAmount, FHE.asEuint64(maxFundableUnits))` BEFORE accumulating `encryptedQualifiedDemand`.
+ *            - Blocks zero-quantity bid poisoning: `FHE.gt(fundableAmount, 0)`.
  *         5. Bidders escrow `paymentToken` (mCUSDT) upfront; after KMS-verified finalizeSettlement(),
  *            winners claim pro-rata `saleToken` allocation via KMS-signed per-bid proof and receive
  *            automatic refund of all unused `paymentToken` escrow (reentrancy-guarded).
- *         6. Creator cancellation path guarantees zero trapped funds.
+ *         6. Creator `withdrawUnsold()` safely recovers provably unsold supply after settlement
+ *            (and any pro-rata rounding dust once all bidders have claimed), plus `cancelRound()`
+ *            guarantees zero trapped funds.
  */
 contract BlindBidAuction is ZamaBscConfig {
     uint64 public constant MIN_DURATION_SECONDS = 60;
@@ -56,6 +61,7 @@ contract BlindBidAuction is ZamaBscConfig {
         bool settled;
         bool cancelled;
         uint32 bidCount;
+        uint32 claimedCount;
         euint64 encryptedMaxBidPrice;
         euint64 encryptedQualifiedDemand;
         uint64 revealedMaxBidPrice;
@@ -63,6 +69,7 @@ contract BlindBidAuction is ZamaBscConfig {
         uint64 fillBps;
         uint256 totalAllocatedTokens;
         uint256 totalProceedsCollected;
+        uint256 unsoldWithdrawnAmount;
         bool unsoldWithdrawn;
     }
 
@@ -113,6 +120,7 @@ contract BlindBidAuction is ZamaBscConfig {
     );
     event RoundCancelled(uint256 indexed roundId, address indexed creator, uint256 supplyReturned);
     event CancelledRefundClaimed(uint256 indexed roundId, address indexed bidder, uint256 refundAmount);
+    event UnsoldSupplyWithdrawn(uint256 indexed roundId, address indexed creator, uint256 amount);
 
     error RoundNotFound();
     error RoundAlreadyClosed();
@@ -130,6 +138,7 @@ contract BlindBidAuction is ZamaBscConfig {
     error NoBidFound();
     error AlreadyClaimed();
     error InsufficientEscrow();
+    error NothingToWithdraw();
     error TokenTransferFailed();
     error ReentrancyBlocked();
 
@@ -203,6 +212,7 @@ contract BlindBidAuction is ZamaBscConfig {
             settled: false,
             cancelled: false,
             bidCount: 0,
+            claimedCount: 0,
             encryptedMaxBidPrice: zeroMax,
             encryptedQualifiedDemand: zeroDemand,
             revealedMaxBidPrice: 0,
@@ -210,6 +220,7 @@ contract BlindBidAuction is ZamaBscConfig {
             fillBps: 0,
             totalAllocatedTokens: 0,
             totalProceedsCollected: 0,
+            unsoldWithdrawnAmount: 0,
             unsoldWithdrawn: false
         });
 
@@ -243,7 +254,13 @@ contract BlindBidAuction is ZamaBscConfig {
         if (r.closed || block.timestamp >= r.closeTime) revert RoundAlreadyClosed();
         if (msg.sender == r.creator) revert CreatorCannotBid();
         if (r.bidCount >= r.maxBidders) revert RoundCapacityReached();
-        if (paymentEscrowDeposit == 0) revert InsufficientEscrow();
+
+        // Anti-1-wei escrow griefing (v2.1.0): deposit must fund at least 1 unit at clearingPrice
+        uint256 maxFundableRaw = paymentEscrowDeposit / uint256(r.clearingPrice);
+        if (maxFundableRaw == 0) revert InsufficientEscrow();
+        uint64 maxFundableUnits = maxFundableRaw > uint256(r.totalSupply)
+            ? r.totalSupply
+            : uint64(maxFundableRaw);
 
         EncryptedBid storage existing = bids[roundId][msg.sender];
         if (existing.exists) revert BidAlreadySubmitted();
@@ -253,14 +270,17 @@ contract BlindBidAuction is ZamaBscConfig {
         euint64 bidAmount = FHE.fromExternal(encryptedAmount, inputProof);
         euint64 bidPrice = FHE.fromExternal(encryptedMaxPrice, inputProof);
 
-        // Homomorphic qualification: (1) bidAmount > 0 (blocks zero-qty poisoning),
+        // Homomorphic anti-griefing cap: bidder cannot inflate qualifiedDemand beyond escrowed paymentToken
+        euint64 fundableAmount = FHE.min(bidAmount, FHE.asEuint64(maxFundableUnits));
+
+        // Homomorphic qualification: (1) fundableAmount > 0 (blocks zero-qty poisoning),
         // (2) bidPrice >= clearingPrice, (3) bidAmount <= totalSupply
-        ebool hasAmount = FHE.gt(bidAmount, FHE.asEuint64(0));
+        ebool hasAmount = FHE.gt(fundableAmount, FHE.asEuint64(0));
         ebool meetsFloor = FHE.ge(bidPrice, FHE.asEuint64(r.clearingPrice));
         ebool withinCap = FHE.le(bidAmount, FHE.asEuint64(r.totalSupply));
         ebool isQualified = FHE.and(FHE.and(meetsFloor, withinCap), hasAmount);
 
-        euint64 qualifiedAmount = FHE.select(isQualified, bidAmount, FHE.asEuint64(0));
+        euint64 qualifiedAmount = FHE.select(isQualified, fundableAmount, FHE.asEuint64(0));
         euint64 qualifiedPrice = FHE.select(isQualified, bidPrice, FHE.asEuint64(0));
 
         // Safe cumulative FHE.add: guaranteed <= maxBidders * totalSupply <= uint64.max
@@ -366,9 +386,10 @@ contract BlindBidAuction is ZamaBscConfig {
         FHE.checkSignatures(handles, abi.encode(revealedQualifiedAmount), bidDecryptionProof);
 
         b.claimed = true;
+        r.claimedCount += 1;
 
         uint256 allocated = (uint256(revealedQualifiedAmount) * uint256(r.fillBps)) / BPS_DENOMINATOR;
-        uint256 remainingSupply = uint256(r.totalSupply) - r.totalAllocatedTokens;
+        uint256 remainingSupply = uint256(r.totalSupply) - r.totalAllocatedTokens - r.unsoldWithdrawnAmount;
         if (allocated > remainingSupply) {
             allocated = remainingSupply;
         }
@@ -392,6 +413,42 @@ contract BlindBidAuction is ZamaBscConfig {
     }
 
     /**
+     * @notice Creator withdraws provably unsold saleToken supply after settlement.
+     *         Before all bidders claim, only guaranteed unsold supply (totalSupply - min(totalSupply, revealedQualifiedDemand))
+     *         is withdrawable so unclaimed winners can never be starved. Once all bidders have claimed
+     *         (claimedCount == bidCount), any pro-rata rounding dust is also cleanly sweepable.
+     */
+    function withdrawUnsold(uint256 roundId) external nonReentrant {
+        Round storage r = rounds[roundId];
+        if (r.creator == address(0)) revert RoundNotFound();
+        if (msg.sender != r.creator) revert OnlyCreator();
+        if (r.cancelled) revert RoundIsCancelled();
+        if (!r.settled) revert RoundNotSettled();
+
+        uint256 withdrawable;
+        if (r.claimedCount == r.bidCount) {
+            uint256 unaccounted = uint256(r.totalSupply) - r.totalAllocatedTokens;
+            withdrawable = unaccounted > r.unsoldWithdrawnAmount ? unaccounted - r.unsoldWithdrawnAmount : 0;
+            r.unsoldWithdrawn = true;
+        } else {
+            uint256 maxClaimable = r.revealedQualifiedDemand < r.totalSupply
+                ? uint256(r.revealedQualifiedDemand)
+                : uint256(r.totalSupply);
+            uint256 guaranteedUnsold = uint256(r.totalSupply) - maxClaimable;
+            withdrawable = guaranteedUnsold > r.unsoldWithdrawnAmount
+                ? guaranteedUnsold - r.unsoldWithdrawnAmount
+                : 0;
+        }
+
+        if (withdrawable == 0) revert NothingToWithdraw();
+
+        r.unsoldWithdrawnAmount += withdrawable;
+        _safeTransfer(r.saleToken, r.creator, withdrawable);
+
+        emit UnsoldSupplyWithdrawn(roundId, r.creator, withdrawable);
+    }
+
+    /**
      * @notice Creator can cancel an unclosed round to return saleToken supply and unlock bidder refunds.
      */
     function cancelRound(uint256 roundId) external nonReentrant {
@@ -402,6 +459,7 @@ contract BlindBidAuction is ZamaBscConfig {
 
         r.cancelled = true;
         r.unsoldWithdrawn = true;
+        r.unsoldWithdrawnAmount = uint256(r.totalSupply);
         _safeTransfer(r.saleToken, r.creator, uint256(r.totalSupply));
 
         emit RoundCancelled(roundId, r.creator, uint256(r.totalSupply));

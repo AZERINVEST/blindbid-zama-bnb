@@ -9,6 +9,7 @@ const ROOT = path.resolve(__dirname, '..');
 const CONTRACTS_DIR = path.join(ROOT, 'contracts');
 const ARTIFACTS_DIR = path.join(ROOT, 'artifacts');
 
+const resolvedSources = {};
 function findImports(importPath) {
   const candidates = [
     path.join(CONTRACTS_DIR, importPath),
@@ -16,7 +17,9 @@ function findImports(importPath) {
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) {
-      return { contents: fs.readFileSync(p, 'utf8') };
+      const contents = fs.readFileSync(p, 'utf8');
+      resolvedSources[importPath] = { content: contents };
+      return { contents };
     }
   }
   return { error: `File not found: ${importPath}` };
@@ -53,6 +56,25 @@ if (output.errors) {
 }
 
 fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+
+// Save self-contained Standard JSON Input for BscScan / Sourcify verification
+const standardInput = {
+  language: input.language,
+  sources: {
+    ...input.sources,
+    ...resolvedSources,
+  },
+  settings: {
+    viaIR: input.settings.viaIR,
+    optimizer: input.settings.optimizer,
+    evmVersion: input.settings.evmVersion,
+  },
+};
+fs.writeFileSync(
+  path.join(ARTIFACTS_DIR, 'BlindBidAuction.standard-input.json'),
+  JSON.stringify(standardInput, null, 2)
+);
+console.log(`[VERIFY ARTIFACT] Standard JSON Input (${Object.keys(standardInput.sources).length} sources) -> artifacts/BlindBidAuction.standard-input.json`);
 
 for (const [sourceName, contracts] of Object.entries(output.contracts)) {
   for (const [contractName, artifact] of Object.entries(contracts)) {

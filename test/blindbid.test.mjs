@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BlindBidEngine } from '../src/fheSimulator.mjs';
 import { createApp } from '../src/server.mjs';
+import { getZamaRelayerMetadata } from '../src/zamaRelayerClient.mjs';
 
 test('BlindBidEngine enforces strict ACL isolation, single-bid, and creator-bid block', () => {
   const engine = new BlindBidEngine();
@@ -115,10 +116,102 @@ test('Audit P0-2/P0-4 regression: oversubscribed pro-rata settlement, winner cla
   );
 });
 
-test('Compiled Solidity artifacts and BSC Testnet 97 deployment manifest exist and are valid', () => {
+test('Audit v2.1.0 regression: 1-wei escrow griefing blocked & underfunded bid homomorphically capped', () => {
+  const engine = new BlindBidEngine();
+  const r = engine.createRound({
+    creator: '0xCreator',
+    title: 'Anti-Griefing Escrow Cap',
+    totalSupply: 50000,
+    clearingPrice: 100,
+    durationSeconds: 600,
+    maxBidders: 50,
+  });
+
+  // 1-wei (or < clearingPrice) escrow MUST revert InsufficientEscrow
+  assert.throws(
+    () =>
+      engine.submitEncryptedBid({
+        roundId: r.roundId,
+        bidder: '0xOneWeiGriefer',
+        amount: 50000,
+        maxPrice: 200,
+        paymentEscrow: 1,
+      }),
+    /InsufficientEscrow/
+  );
+
+  // Underfunded bidder submits encrypted amount=50,000 with escrow only for 500 units (50,000 payment tokens at price 100)
+  // Homomorphic fundableAmount cap MUST clamp qualifiedDemand contribution to 500, NOT 50,000!
+  engine.submitEncryptedBid({
+    roundId: r.roundId,
+    bidder: '0xUnderfundedGriefer',
+    amount: 50000,
+    maxPrice: 200,
+    paymentEscrow: 50000,
+  });
+  // Honest bidder submits 40,000 with full escrow (4,000,000 payment tokens)
+  engine.submitEncryptedBid({
+    roundId: r.roundId,
+    bidder: '0xHonestWhale',
+    amount: 40000,
+    maxPrice: 150,
+    paymentEscrow: 4000000,
+  });
+
+  const settled = engine.closeRound({ roundId: r.roundId, forceDemoClose: true });
+  // Total demand = 500 + 40,000 = 40,500 <= 50,000 => honest bidder gets 100% fill (fillBps=10000)!
+  assert.equal(settled.revealedQualifiedDemand, '40500');
+  assert.equal(settled.fillBps, 10000);
+});
+
+test('Audit v2.1.0 regression: creator withdrawUnsold() safely recovers unsold supply & rounding dust', () => {
+  const engine = new BlindBidEngine();
+  const r = engine.createRound({
+    creator: '0xCreator',
+    title: 'Undersubscribed Unsold Sweep',
+    totalSupply: 50000,
+    clearingPrice: 100,
+    durationSeconds: 600,
+    maxBidders: 50,
+  });
+
+  engine.submitEncryptedBid({ roundId: r.roundId, bidder: '0xAlice', amount: 30000, maxPrice: 120 });
+  engine.closeRound({ roundId: r.roundId, forceDemoClose: true });
+
+  // Non-creator blocked
+  assert.throws(
+    () => engine.withdrawUnsold({ roundId: r.roundId, caller: '0xAlice' }),
+    /OnlyCreator/
+  );
+
+  // Immediately after settlement, guaranteed unsold (50000 - 30000 = 20000) is withdrawable without starving Alice
+  const w1 = engine.withdrawUnsold({ roundId: r.roundId, caller: '0xCreator' });
+  assert.equal(w1.withdrawnAmount, '20000');
+
+  // Double-withdraw blocked
+  assert.throws(
+    () => engine.withdrawUnsold({ roundId: r.roundId, caller: '0xCreator' }),
+    /NothingToWithdraw/
+  );
+
+  // Alice still receives her full 30,000 allocation
+  const claim = engine.claimAllocationOrRefund({ roundId: r.roundId, bidder: '0xAlice' });
+  assert.equal(claim.tokensAllocated, '30000');
+});
+
+test('Compiled Solidity artifacts, Standard JSON Input, Zama Relayer SDK, and BSC Testnet 97 manifest are valid', () => {
   const art = JSON.parse(fs.readFileSync(path.resolve('artifacts/BlindBidAuction.json'), 'utf8'));
   assert.equal(art.contractName, 'BlindBidAuction');
   assert.ok(art.deployedBytecodeSize > 1000);
+
+  const stdIn = JSON.parse(fs.readFileSync(path.resolve('artifacts/BlindBidAuction.standard-input.json'), 'utf8'));
+  assert.equal(stdIn.language, 'Solidity');
+  assert.ok(Object.keys(stdIn.sources).length >= 5);
+
+  const zamaMeta = getZamaRelayerMetadata();
+  assert.equal(zamaMeta.installed, true);
+  assert.equal(zamaMeta.exportsVerified.createInstance, true);
+  assert.equal(zamaMeta.bscTestnet97.chainId, 97);
 
   const dep = JSON.parse(fs.readFileSync(path.resolve('deployments/bsc-testnet-97.json'), 'utf8'));
   assert.equal(dep.chainId, 97);
@@ -135,7 +228,8 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
   try {
     const health = await fetch(`${base}/api/health`).then((r) => r.json());
     assert.equal(health.ok, true);
-    assert.equal(health.version, '2.0.0');
+    assert.equal(health.version, '2.1.0');
+    assert.equal(health.zamaRelayerSdkInstalled, true);
     assert.ok(health.deployedContract);
 
     const reset = await fetch(`${base}/api/demo-reset`, { method: 'POST' }).then((r) => r.json());
@@ -158,8 +252,9 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
     assert.ok(BigInt(claimed.claim.tokensAllocated) > 0n);
 
     const proof = await fetch(`${base}/api/proof`).then((r) => r.json());
-    assert.equal(proof.version, '2.0.0');
+    assert.equal(proof.version, '2.1.0');
     assert.equal(proof.deployment.chainId, 97);
+    assert.equal(proof.zamaRelayerSdk.installed, true);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
