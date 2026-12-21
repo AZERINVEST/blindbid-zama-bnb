@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createPublicClient, http as viemHttp } from 'viem';
 import { bscTestnet } from 'viem/chains';
@@ -101,6 +102,7 @@ const KNOWN_ERRORS = new Set([
   'NothingToWithdraw',
   'InvalidParameters',
   'InvalidRoundId',
+  'SessionRoundMismatch',
   'InvalidJsonBody',
   'PayloadTooLarge',
 ]);
@@ -193,24 +195,60 @@ export function createApp() {
 
   function getSessionId(req) {
     const cookie = String(req.headers.cookie || '');
-    const m = cookie.match(/(?:^|;\s*)bb_sid=([a-zA-Z0-9_-]{8,32})/);
+    const m = cookie.match(/(?:^|;\s*)bb_sid=([a-zA-Z0-9_-]{8,48})/);
     if (m) return { sid: m[1], isNew: false };
-    const sid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const sid = crypto.randomBytes(12).toString('hex');
     return { sid, isNew: true };
   }
 
-  function getSessionRound(sid) {
-    const rid = sessionRounds.get(sid);
-    if (rid && engine.rounds.has(rid)) return engine.rounds.get(rid);
-    return engine.rounds.get(defaultDemoRound.roundId);
+  function createFreshDemoRound(uniformEscrow = true) {
+    return engine.createRound({
+      creator: '0x71C0...A94E',
+      title: `BNB Confidential Launchpad — Batch #${engine.nextRoundId}`,
+      totalSupply: 50000,
+      clearingPrice: 100,
+      durationSeconds: 3600,
+      maxBidders: 200,
+      uniformEscrow,
+    });
   }
 
   function setSessionRound(sid, roundId) {
+    const prevRoundId = sessionRounds.get(sid);
+    if (prevRoundId && prevRoundId !== roundId && prevRoundId !== defaultDemoRound.roundId) {
+      engine.rounds.delete(prevRoundId);
+    }
     if (sessionRounds.size >= MAX_SESSIONS && !sessionRounds.has(sid)) {
-      const oldest = sessionRounds.keys().next().value;
-      sessionRounds.delete(oldest);
+      const oldestSid = sessionRounds.keys().next().value;
+      const oldestRoundId = sessionRounds.get(oldestSid);
+      sessionRounds.delete(oldestSid);
+      if (oldestRoundId && oldestRoundId !== defaultDemoRound.roundId) {
+        engine.rounds.delete(oldestRoundId);
+      }
     }
     sessionRounds.set(sid, roundId);
+  }
+
+  function getOrCreateSessionRound(sid) {
+    const rid = sessionRounds.get(sid);
+    if (rid && engine.rounds.has(rid)) return engine.rounds.get(rid);
+    const r = createFreshDemoRound(true);
+    setSessionRound(sid, r.roundId);
+    return r;
+  }
+
+  function requireSessionRoundId(req, rawRoundId) {
+    const { sid, isNew } = getSessionId(req);
+    if (isNew) throw new Error('SessionRoundMismatch');
+    const ownedRoundId = sessionRounds.get(sid);
+    if (!ownedRoundId || !engine.rounds.has(ownedRoundId)) {
+      throw new Error('SessionRoundMismatch');
+    }
+    if (rawRoundId !== undefined && rawRoundId !== null && rawRoundId !== '') {
+      const requested = parseRoundId(rawRoundId);
+      if (requested !== ownedRoundId) throw new Error('SessionRoundMismatch');
+    }
+    return ownedRoundId;
   }
 
   function checkRateLimit(req) {
@@ -314,7 +352,7 @@ export function createApp() {
 
       if (pathname === '/api/demo-state' && req.method === 'GET') {
         const { sid, isNew } = getSessionId(req);
-        const r = getSessionRound(sid);
+        const r = getOrCreateSessionRound(sid);
         const hdr = isNew ? { 'Set-Cookie': `bb_sid=${sid}; Path=/; HttpOnly; SameSite=Lax` } : {};
         return sendJson(res, 200, {
           ok: true,
@@ -343,17 +381,8 @@ export function createApp() {
         const body = await readJsonBody(req);
         // Strict boolean coercion so string "false" is not treated as true (DeepSeek minor fix)
         const uniformEscrow = body.uniformEscrow === undefined ? true : body.uniformEscrow === true;
-        const round = engine.createRound({
-          creator: '0x71C0...A94E',
-          title: `BNB Confidential Launchpad — Batch #${engine.nextRoundId}`,
-          totalSupply: 50000,
-          clearingPrice: 100,
-          durationSeconds: 3600,
-          maxBidders: 200,
-          uniformEscrow,
-        });
+        const round = createFreshDemoRound(uniformEscrow);
         setSessionRound(sid, round.roundId);
-        defaultDemoRound = round;
         const b1 = engine.submitEncryptedBid({ roundId: round.roundId, bidder: '0xWhale...991A', amount: 35000, maxPrice: 145 });
         const b2 = engine.submitEncryptedBid({ roundId: round.roundId, bidder: '0xBuilder...44B2', amount: 22000, maxPrice: 125 });
         const b3 = engine.submitEncryptedBid({ roundId: round.roundId, bidder: '0xLowBall...10C3', amount: 18000, maxPrice: 80 });
@@ -371,7 +400,7 @@ export function createApp() {
 
       if (pathname === '/api/bid' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const roundId = parseRoundId(body.roundId);
+        const roundId = requireSessionRoundId(req, body.roundId);
         const result = engine.submitEncryptedBid({
           roundId,
           bidder: String(body.bidder || '').slice(0, 42),
@@ -384,7 +413,7 @@ export function createApp() {
 
       if (pathname === '/api/inspect' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const roundId = parseRoundId(body.roundId);
+        const roundId = requireSessionRoundId(req, body.roundId);
         const result = engine.inspectBid({
           roundId,
           targetBidder: String(body.targetBidder || '').slice(0, 42),
@@ -395,7 +424,7 @@ export function createApp() {
 
       if (pathname === '/api/close' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const roundId = parseRoundId(body.roundId);
+        const roundId = requireSessionRoundId(req, body.roundId);
         const result = engine.closeRound({
           roundId,
           forceDemoClose: true,
@@ -405,7 +434,7 @@ export function createApp() {
 
       if (pathname === '/api/claim' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const roundId = parseRoundId(body.roundId);
+        const roundId = requireSessionRoundId(req, body.roundId);
         const result = engine.claimAllocationOrRefund({
           roundId,
           bidder: String(body.bidder || '').slice(0, 42),
@@ -415,7 +444,7 @@ export function createApp() {
 
       if (pathname === '/api/withdraw-unsold' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const roundId = parseRoundId(body.roundId);
+        const roundId = requireSessionRoundId(req, body.roundId);
         const result = engine.withdrawUnsold({
           roundId,
           caller: String(body.caller || '0x71C0...A94E').slice(0, 42),
@@ -448,8 +477,8 @@ export function createApp() {
           ],
           honestDisclosure: {
             onChainContracts: 'BlindBidAuction.sol v2.3.0 + MockERC20 (mAURA / mCUSDT) are genuinely deployed on BSC Testnet (97) with live 3-bidder oversubscribed E2E proof verified above.',
-            interactiveDemoMode: 'LOCAL SIMULATION MIRROR — interactive #DEMO tab executes a deterministic JS mirror of BlindBidAuction.sol v2.2.0 invariants for zero-gas judge testing.',
-            privacyTradeoffs: 'uniformEscrow hides bid size pre-settlement behind a flat bond. Post-settlement, calling requestBidClaimDecrypt() / claimAllocationOrRefund() reveals each claiming bidder\'s qualifiedAmount in calldata/events (while maxPrice and losing bids\' raw amount/maxPrice remain encrypted). Aggregate reveal (maxBidPrice + qualifiedDemand) allows 2-bidder subtraction inference; rounds should target >= 3 bidders.',
+            interactiveDemoMode: 'LOCAL SIMULATION MIRROR — interactive #DEMO tab executes a per-session deterministic JS mirror of BlindBidAuction.sol v2.3.0 (covers bid, ACL inspect, close, claim/refund, and unsold sweep; live pull-payment withdrawCreatorProceeds() is proven on-chain in /proof).',
+            privacyTradeoffs: 'uniformEscrow hides bid size pre-settlement behind a flat bond. Post-settlement, calling requestBidClaimDecrypt() / claimAllocationOrRefund() reveals each claiming bidder\'s qualifiedAmount in calldata/events (while maxPrice and losing bids\' raw amount/maxPrice remain encrypted) and relies on Zama KMS availability; pre-settlement KMS stalls are covered by the 7-day emergencyCancelStuckRound() escape hatch. Aggregate reveal (maxBidPrice + qualifiedDemand) allows 2-bidder subtraction inference; rounds should target >= 3 bidders.',
           },
         });
       }
@@ -462,7 +491,14 @@ export function createApp() {
       return sendJson(res, 404, { ok: false, error: 'NotFound' });
     } catch (err) {
       const code = safeErrorCode(err);
-      const status = code === 'PayloadTooLarge' ? 413 : code === 'RoundNotFound' ? 404 : 400;
+      const status =
+        code === 'PayloadTooLarge'
+          ? 413
+          : code === 'RoundNotFound'
+            ? 404
+            : code === 'SessionRoundMismatch'
+              ? 403
+              : 400;
       return sendJson(res, status, { ok: false, error: code });
     }
   });
@@ -478,6 +514,6 @@ export function createApp() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const server = createApp();
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[BlindBid v2.2.0] Running on http://0.0.0.0:${PORT}`);
+    console.log(`[BlindBid v2.3.0] Running on http://0.0.0.0:${PORT}`);
   });
 }

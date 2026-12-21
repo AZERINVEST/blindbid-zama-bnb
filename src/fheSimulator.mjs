@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 const MAX_UINT64 = (1n << 64n) - 1n;
 const MAX_UINT256 = (1n << 256n) - 1n;
-const MAX_ROUNDS = 50;
+const MAX_ROUNDS = 120;
 const MIN_BIDDERS_CAP = 2;
 const MAX_BIDDERS_CAP = 500;
 const BPS_DENOMINATOR = 10_000n;

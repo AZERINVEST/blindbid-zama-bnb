@@ -297,12 +297,25 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
     assert.equal(health.zamaRelayerSdkInstalled, true);
     assert.ok(health.deployedContract);
 
-    const reset = await fetch(`${base}/api/demo-reset`, { method: 'POST' }).then((r) => r.json());
+    const resetRes = await fetch(`${base}/api/demo-reset`, { method: 'POST' });
+    const cookieHeader = String(resetRes.headers.get('set-cookie') || '').split(';')[0];
+    assert.match(cookieHeader, /^bb_sid=/);
+    const reset = await resetRes.json();
     assert.equal(reset.ok, true);
+
+    // Cross-session/unauthenticated mutation must be blocked (DeepSeek B3 regression)
+    const hijackRes = await fetch(`${base}/api/close`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roundId: reset.round.roundId }),
+    });
+    assert.equal(hijackRes.status, 403);
+    const hijackBody = await hijackRes.json();
+    assert.equal(hijackBody.error, 'SessionRoundMismatch');
 
     const closed = await fetch(`${base}/api/close`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
       body: JSON.stringify({ roundId: reset.round.roundId }),
     }).then((r) => r.json());
     assert.equal(closed.ok, true);
@@ -310,7 +323,7 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
 
     const claimed = await fetch(`${base}/api/claim`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
       body: JSON.stringify({ roundId: reset.round.roundId, bidder: '0xWhale...991A' }),
     }).then((r) => r.json());
     assert.equal(claimed.ok, true);
