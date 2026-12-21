@@ -48,8 +48,8 @@ async function deployContract(label, artifact, args = []) {
 const saleToken = await deployContract('MockERC20 (mAURA)', mockErc20Art, ['BlindBid Demo Launch Token', 'mAURA', 0, 1_000_000n]);
 const paymentToken = await deployContract('MockERC20 (mCUSDT)', mockErc20Art, ['Mock Confidential USDT', 'mCUSDT', 0, 100_000_000n]);
 
-// 2. Deploy BlindBidAuction v2.2.0 (inherits ZamaBscConfig for Chain ID 97)
-const auction = await deployContract('BlindBidAuction v2.2.0', auctionArt, []);
+// 2. Deploy BlindBidAuction v2.3.0 (inherits ZamaBscConfig for Chain ID 97)
+const auction = await deployContract('BlindBidAuction v2.3.0', auctionArt, []);
 
 // 3. Approve saleToken & create live Round #1 (50,000 mAURA escrowed on-chain!)
 const approveHash = await walletClient.writeContract({
@@ -80,7 +80,7 @@ const createReceipt = await publicClient.waitForTransactionReceipt({ hash: creat
 console.log(`[TX] Created live Round #1 with 50,000 mAURA escrowed (tx: ${createRoundHash}, block: ${createReceipt.blockNumber})`);
 
 const deployment = {
-  version: '2.2.0',
+  version: '2.3.0',
   network: 'BNB Smart Chain Testnet',
   chainId: 97,
   rpcUrl: RPC_URL,
@@ -92,6 +92,7 @@ const deployment = {
     BlindBidAuction: {
       ...auction,
       bscscanUrl: `https://testnet.bscscan.com/address/${auction.address}`,
+      sourcifyUrl: `https://repo.sourcify.dev/contracts/full_match/97/${auction.address}/`,
       txUrl: `https://testnet.bscscan.com/tx/${auction.txHash}`,
     },
     SaleToken_mAURA: {

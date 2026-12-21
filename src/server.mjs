@@ -121,13 +121,14 @@ async function fetchLiveChainProof() {
 
   try {
     const client = createPublicClient({ chain: bscTestnet, transport: viemHttp(rpcUrl, { timeout: 6_000 }) });
-    const [chainId, blockNumber, bytecode, nextRoundId, round1, round3, escrowedBalance] = await Promise.all([
+    const e2eId = BigInt(DEPLOYMENT?.liveE2ERound?.roundId || 2);
+    const [chainId, blockNumber, bytecode, nextRoundId, round1, roundE2E, escrowedBalance] = await Promise.all([
       client.getChainId(),
       client.getBlockNumber(),
       client.getBytecode({ address: auctionAddr }),
       client.readContract({ address: auctionAddr, abi: AUCTION_ABI_READ, functionName: 'nextRoundId' }),
       client.readContract({ address: auctionAddr, abi: AUCTION_ABI_READ, functionName: 'rounds', args: [1n] }),
-      client.readContract({ address: auctionAddr, abi: AUCTION_ABI_READ, functionName: 'rounds', args: [3n] }).catch(() => null),
+      client.readContract({ address: auctionAddr, abi: AUCTION_ABI_READ, functionName: 'rounds', args: [e2eId] }).catch(() => null),
       client.readContract({ address: saleTokenAddr, abi: ERC20_BAL_ABI, functionName: 'balanceOf', args: [auctionAddr] }),
     ]);
 
@@ -159,7 +160,7 @@ async function fetchLiveChainProof() {
         ...fmtRound(round1),
         escrowedSaleTokenBalance: escrowedBalance.toString(),
       },
-      ...(round3 ? { onChainRound3: fmtRound(round3) } : {}),
+      ...(roundE2E ? { onChainE2ERound: fmtRound(roundE2E) } : {}),
     };
     cachedChainProofAt = now;
     return cachedChainProof;
@@ -296,7 +297,7 @@ export function createApp() {
         return sendJson(res, 200, {
           ok: true,
           service: 'blindbid-zama-bnb',
-          version: '2.2.0',
+          version: '2.3.0',
           chain: 'BSC Testnet (Chain ID 97)',
           fheLibrary: '@fhevm/solidity@0.14.9 (ZamaBscConfig)',
           zamaRelayerSdkInstalled: true,
@@ -426,7 +427,7 @@ export function createApp() {
         const liveChain = await fetchLiveChainProof();
         return sendJson(res, 200, {
           project: 'BlindBid — Confidential Sealed-Bid Launchpad & Pro-Rata OTC Desk (Zama FHE)',
-          version: '2.2.0',
+          version: '2.3.0',
           hackathon: 'BNB Chain Privacy Hackathon — Zama Track ($10,000 cUSDT)',
           targetNetwork: 'BNB Smart Chain Testnet (Chain ID 97)',
           contractSource: 'contracts/BlindBidAuction.sol',
@@ -437,16 +438,16 @@ export function createApp() {
           deployment: PUBLIC_DEPLOYMENT,
           liveOnChainVerification: liveChain,
           auditChecksPassed: [
-            'Deployed & Sourcify exact_match verified on BSC Testnet (Chain ID 97) with live on-chain E2E FHE proof in deployment manifest',
-            'Uniform flat-bond escrow mode (v2.2.0): uniformEscrow enforces identical deposit across all bidders so plaintext ERC-20 deposits do not leak bidAmount',
-            'Permissionless emergencyCancelStuckRound() (v2.2.0): unlocks 100% refunds after closeTime + 7 days if KMS settlement never completes',
-            'Exact pro-rata division (v2.2.0): qualifiedAmount * totalSupply / revealedQualifiedDemand eliminates fillBps rounding loss; balance-delta ERC-20 accounting guards against fee-on-transfer tokens',
-            'KMS-compatible claim decrypt flow: requestBidClaimDecrypt() calls FHE.makePubliclyDecryptable(b.qualifiedAmount) post-settlement while raw bid amount/maxPrice stay private',
-            'Anti-1-wei escrow griefing: reverts if actualDeposit < clearingPrice and homomorphically caps bidAmount via FHE.min(bidAmount, maxFundableUnits)',
-            'Safe creator withdrawUnsold() + cumulative euint64 overflow immunity (maxBidders 2..500)',
+            'Deployed & Sourcify exact_match verified on BSC Testnet (Chain ID 97) with live 3-bidder oversubscribed pro-rata Zama FHE E2E proof',
+            'Pull-payment creator payouts (v2.3.0): withdrawCreatorProceeds() & withdrawCancelledSupply() prevent blacklisted/reverting creators from ever blocking bidder claims or emergencyCancelStuckRound()',
+            'Uniform flat-bond escrow mode: uniformEscrow enforces identical deposit across all bidders so plaintext ERC-20 deposits do not leak bidAmount pre-settlement',
+            'Permissionless emergencyCancelStuckRound(): unlocks 100% refunds after closeTime + 7 days if KMS settlement never completes',
+            'Exact pro-rata division: qualifiedAmount * totalSupply / revealedQualifiedDemand eliminates fillBps rounding loss; balance-delta ERC-20 accounting guards against fee-on-transfer tokens',
+            'KMS-compatible claim decrypt flow: requestBidClaimDecrypt() + FHE.checkSignatures while maxPrice and losing bids stay encrypted',
+            'Anti-1-wei escrow griefing + safe creator withdrawUnsold() + cumulative euint64 overflow immunity (maxBidders 2..500)',
           ],
           honestDisclosure: {
-            onChainContracts: 'BlindBidAuction.sol v2.2.0 + MockERC20 (mAURA / mCUSDT) are genuinely deployed on BSC Testnet (97) with live RPC state verified above.',
+            onChainContracts: 'BlindBidAuction.sol v2.3.0 + MockERC20 (mAURA / mCUSDT) are genuinely deployed on BSC Testnet (97) with live 3-bidder oversubscribed E2E proof verified above.',
             interactiveDemoMode: 'LOCAL SIMULATION MIRROR — interactive #DEMO tab executes a deterministic JS mirror of BlindBidAuction.sol v2.2.0 invariants for zero-gas judge testing.',
             privacyTradeoffs: 'uniformEscrow hides bid size pre-settlement behind a flat bond. Post-settlement, calling requestBidClaimDecrypt() / claimAllocationOrRefund() reveals each claiming bidder\'s qualifiedAmount in calldata/events (while maxPrice and losing bids\' raw amount/maxPrice remain encrypted). Aggregate reveal (maxBidPrice + qualifiedDemand) allows 2-bidder subtraction inference; rounds should target >= 3 bidders.',
           },

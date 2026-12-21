@@ -232,7 +232,7 @@
   <header>
     <div class="brand">
       <span class="dot"></span>
-      <span>BlindBid · Zama FHE v2.2.0</span>
+      <span>BlindBid · Zama FHE v2.3.0</span>
       <span class="mode-tag">LOCAL SIMULATION — Mirror of BlindBidAuction.sol</span>
     </div>
     <div style="display:flex; gap:10px; align-items:center;">
@@ -342,7 +342,7 @@
       </div>
 
       <div class="panel" style="margin-bottom:20px;">
-        <h2>2. Real 7-Tx Zama FHE End-to-End Proof (On-Chain Round #3)</h2>
+        <h2>2. Real 3-Bidder Oversubscribed Zama FHE E2E Proof (BSC Testnet 97)</h2>
         <p class="sub" style="margin-bottom:12px; font-size:13px;" id="proof-e2e-summary">Loading Round #3 E2E telemetry...</p>
         <div style="overflow-x:auto;">
           <table class="proof-table">
@@ -542,18 +542,22 @@
       document.getElementById('proof-contracts-body').innerHTML = cRows || '<tr><td colspan="4">No contracts found.</td></tr>';
 
       const e2e = dep.liveE2ERound || {};
+      const bidderLine = Array.isArray(e2e.bidders)
+        ? e2e.bidders.map((b) => `${b.label}: ${b.allocatedTokens} mAURA`).join(' · ')
+        : `Bidder ${e2e.bidder}: ${e2e.bidderAllocatedTokens} mAURA`;
       document.getElementById('proof-e2e-summary').textContent = e2e.roundId
-        ? `Round #${e2e.roundId} · uniformEscrow=${e2e.uniformEscrow} · Bidder ${e2e.bidder} · Revealed max price=${e2e.revealedMaxBidPrice}, qualified demand=${e2e.revealedQualifiedDemand}, allocated=${e2e.bidderAllocatedTokens}, unsold withdrawn=${e2e.creatorUnsoldWithdrawn}.`
+        ? `Round #${e2e.roundId} · uniformEscrow=${e2e.uniformEscrow} · Oversubscribed (${e2e.revealedQualifiedDemand} / 50000 demand, maxPrice=${e2e.revealedMaxBidPrice}) · ${bidderLine} · Creator pulled ${e2e.creatorProceedsWithdrawn || '0'} mCUSDT + ${e2e.creatorUnsoldWithdrawn || '0'} dust.`
         : 'No E2E round recorded.';
 
       const steps = [
         ['1', 'createRound (Uniform Flat-Bond)', 'createRound'],
-        ['2', 'submitEncryptedBid (Zama FHE Relayer)', 'submitEncryptedBid'],
+        ['2', 'submitEncryptedBid (Zama FHE Relayer — 3 Bidders)', 'submitEncryptedBid'],
         ['3', 'closeRound (Trigger KMS Public Decrypt)', 'closeRound'],
-        ['4', 'finalizeSettlement (KMS Signature Proof)', 'finalizeSettlement'],
+        ['4', 'finalizeSettlement (KMS Proof: 60,000 / 50,000 Oversubscribed)', 'finalizeSettlement'],
         ['5', 'requestBidClaimDecrypt (Per-Bidder KMS)', 'requestBidClaimDecrypt'],
-        ['6', 'claimAllocationOrRefund (Tokens + Refund)', 'claimAllocationOrRefund'],
-        ['7', 'withdrawUnsold (Creator Unsold Sweep)', 'withdrawUnsold'],
+        ['6', 'claimAllocationOrRefund (Exact Pro-Rata + Sub-Floor 100% Refund)', 'claimAllocationOrRefund'],
+        ['7', 'withdrawCreatorProceeds (v2.3.0 Pull-Payment: 4,999,900 mCUSDT)', 'withdrawCreatorProceeds'],
+        ['8', 'withdrawUnsold (1-Token Rounding Dust Sweep)', 'withdrawUnsold'],
       ];
       const txs = e2e.txs || {};
       document.getElementById('proof-txs-body').innerHTML = steps.map(([num, label, key]) => {

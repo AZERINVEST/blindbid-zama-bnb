@@ -11,21 +11,23 @@ interface IERC20Minimal {
 }
 
 /**
- * @title BlindBidAuction (v2.2.0)
+ * @title BlindBidAuction (v2.3.0)
  * @notice Confidential Sealed-Bid Launchpad & Pro-Rata OTC Allocation Desk
  *         built for BNB Chain Privacy Hackathon (Zama FHE Track on BSC Testnet, Chain ID 97).
  *
- *         Hardened Security & Economic Invariants (v2.2.0):
+ *         Hardened Security & Economic Invariants (v2.3.0):
  *         1. Inherits ZamaBscConfig (fhevm/solidity 0.14.9) for BSC Testnet (97) FHE coprocessor & ACL.
  *         2. Balance-delta escrow accounting protects against fee-on-transfer tokens.
  *         3. Optional `uniformEscrow` flat-bond mode requires every bidder to deposit the exact same
- *            bond (`totalSupply * clearingPrice`), eliminating plaintext escrow bid-size leakage on ERC-20.
+ *            bond (`totalSupply * clearingPrice`), eliminating plaintext escrow bid-size leakage pre-settlement.
  *         4. Anti-griefing homomorphic qualification:
  *            - Blocks 1-wei dust bids (`actualDeposit / clearingPrice >= 1` required).
  *            - Caps encrypted `bidAmount` via `FHE.min(bidAmount, maxFundableUnits)` before demand sum.
  *            - Blocks zero-quantity poisoning via `FHE.gt(fundableAmount, 0)` and overflow via `maxBidders`.
  *         5. Exact pro-rata division (`qualifiedAmount * totalSupply / revealedQualifiedDemand`) avoids
- *            basis-point rounding loss; refund is sent before saleToken; KMS-compatible `requestBidClaimDecrypt()`.
+ *            basis-point rounding loss; creator proceeds & emergency-cancelled supply use strict
+ *            pull-payments (`withdrawCreatorProceeds()`, `withdrawCancelledSupply()`) so a blacklisted
+ *            or reverting creator can NEVER block bidder claims or the emergency escape hatch.
  *         6. Permissionless `emergencyCancelStuckRound()` after `closeTime + 7 days` guarantees zero
  *            permanently trapped funds even if KMS/relayer settlement never completes.
  */
@@ -87,6 +89,8 @@ contract BlindBidAuction is ZamaBscConfig {
     uint256 public nextRoundId = 1;
     mapping(uint256 => Round) public rounds;
     mapping(uint256 => mapping(address => EncryptedBid)) private bids;
+    mapping(uint256 => uint256) public creatorProceedsClaimable;
+    mapping(uint256 => uint256) public cancelledSupplyClaimable;
 
     event RoundCreated(
         uint256 indexed roundId,
@@ -124,6 +128,8 @@ contract BlindBidAuction is ZamaBscConfig {
     event EmergencyRoundCancelled(uint256 indexed roundId, address indexed caller, uint256 supplyReturned);
     event CancelledRefundClaimed(uint256 indexed roundId, address indexed bidder, uint256 refundAmount);
     event UnsoldSupplyWithdrawn(uint256 indexed roundId, address indexed creator, uint256 amount);
+    event CreatorProceedsWithdrawn(uint256 indexed roundId, address indexed creator, uint256 amount);
+    event CancelledSupplyWithdrawn(uint256 indexed roundId, address indexed creator, uint256 amount);
 
     error RoundNotFound();
     error RoundAlreadyClosed();
@@ -450,13 +456,31 @@ contract BlindBidAuction is ZamaBscConfig {
         uint256 refund = b.paymentEscrow - cost;
         r.totalAllocatedTokens += allocated;
         r.totalProceedsCollected += cost;
+        // Pull-payment for creator proceeds: a blacklisted/reverting creator can never DoS bidder claims
+        creatorProceedsClaimable[roundId] += cost;
 
-        // Refund unused paymentToken first, then settle creator proceeds and saleToken
+        // Transfer unused escrow refund and allocated saleToken to bidder
         _safeTransfer(r.paymentToken, msg.sender, refund);
-        _safeTransfer(r.paymentToken, r.creator, cost);
         _safeTransfer(r.saleToken, msg.sender, allocated);
 
         emit AllocationClaimed(roundId, msg.sender, allocated, cost, refund);
+    }
+
+    /**
+     * @notice Creator pulls accumulated paymentToken proceeds from settled bidder claims.
+     */
+    function withdrawCreatorProceeds(uint256 roundId) external nonReentrant {
+        Round storage r = rounds[roundId];
+        if (r.creator == address(0)) revert RoundNotFound();
+        if (msg.sender != r.creator) revert OnlyCreator();
+
+        uint256 amount = creatorProceedsClaimable[roundId];
+        if (amount == 0) revert NothingToWithdraw();
+
+        creatorProceedsClaimable[roundId] = 0;
+        _safeTransfer(r.paymentToken, r.creator, amount);
+
+        emit CreatorProceedsWithdrawn(roundId, r.creator, amount);
     }
 
     /**
@@ -529,9 +553,27 @@ contract BlindBidAuction is ZamaBscConfig {
         r.cancelled = true;
         r.unsoldWithdrawn = true;
         r.unsoldWithdrawnAmount = uint256(r.totalSupply);
-        _safeTransfer(r.saleToken, r.creator, uint256(r.totalSupply));
+        // Pull-payment for cancelled supply: blacklisted/reverting creator can never brick escape hatch
+        cancelledSupplyClaimable[roundId] += uint256(r.totalSupply);
 
         emit EmergencyRoundCancelled(roundId, msg.sender, uint256(r.totalSupply));
+    }
+
+    /**
+     * @notice Creator pulls escrowed saleToken supply after an emergency-cancelled round.
+     */
+    function withdrawCancelledSupply(uint256 roundId) external nonReentrant {
+        Round storage r = rounds[roundId];
+        if (r.creator == address(0)) revert RoundNotFound();
+        if (msg.sender != r.creator) revert OnlyCreator();
+
+        uint256 amount = cancelledSupplyClaimable[roundId];
+        if (amount == 0) revert NothingToWithdraw();
+
+        cancelledSupplyClaimable[roundId] = 0;
+        _safeTransfer(r.saleToken, r.creator, amount);
+
+        emit CancelledSupplyWithdrawn(roundId, r.creator, amount);
     }
 
     function claimCancelledRefund(uint256 roundId) external nonReentrant {

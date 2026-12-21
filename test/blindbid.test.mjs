@@ -293,7 +293,7 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
   try {
     const health = await fetch(`${base}/api/health`).then((r) => r.json());
     assert.equal(health.ok, true);
-    assert.equal(health.version, '2.2.0');
+    assert.equal(health.version, '2.3.0');
     assert.equal(health.zamaRelayerSdkInstalled, true);
     assert.ok(health.deployedContract);
 
@@ -317,7 +317,7 @@ test('HTTP server serves /api/health, /api/demo-reset, /api/close, /api/claim, a
     assert.ok(BigInt(claimed.claim.tokensAllocated) > 0n);
 
     const proof = await fetch(`${base}/api/proof`).then((r) => r.json());
-    assert.equal(proof.version, '2.2.0');
+    assert.equal(proof.version, '2.3.0');
     assert.equal(proof.deployment.chainId, 97);
     assert.equal(proof.zamaRelayerSdk.installed, true);
   } finally {
