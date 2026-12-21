@@ -431,7 +431,7 @@
         updateKpis(data.round, '3 Bids Sealed');
         document.getElementById('acl-verdicts').classList.remove('hidden');
         document.getElementById('v-rival').textContent = `${data.aclAttack.verdict || 'ACL_DENIED'} — rival cannot read ciphertext`;
-        document.getElementById('v-self').textContent = `${data.selfInspect.verdict || 'ACL_ALLOWED'} — owner sees own bid (${data.selfInspect.amount} @ ${data.selfInspect.maxPrice})`;
+        document.getElementById('v-self').textContent = `${data.selfInspect.verdict || 'ACL_ALLOWED'} — owner sees own bid (${data.selfInspect.decryptedAmount ?? data.selfInspect.amount} @ ${data.selfInspect.decryptedMaxPrice ?? data.selfInspect.maxPrice})`;
         document.getElementById('fill-bar-wrap').classList.add('hidden');
         setBanner(true, `Batch #${currentRoundId} encrypted (${uniformEscrow ? 'Uniform Flat-Bond' : 'Variable Escrow'}): 3 bids sealed, rival ACL peek blocked (ACL_DENIED).`);
         document.getElementById('out-bids').innerHTML = highlightJson({ round: data.round, encryptedBids: data.bids });
