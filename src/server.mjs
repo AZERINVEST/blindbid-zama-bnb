@@ -105,14 +105,31 @@ async function fetchLiveChainProof() {
 
   try {
     const client = createPublicClient({ chain: bscTestnet, transport: viemHttp(rpcUrl, { timeout: 6_000 }) });
-    const [chainId, blockNumber, bytecode, nextRoundId, round1, escrowedBalance] = await Promise.all([
+    const [chainId, blockNumber, bytecode, nextRoundId, round1, round3, escrowedBalance] = await Promise.all([
       client.getChainId(),
       client.getBlockNumber(),
       client.getBytecode({ address: auctionAddr }),
       client.readContract({ address: auctionAddr, abi: AUCTION_ABI_READ, functionName: 'nextRoundId' }),
       client.readContract({ address: auctionAddr, abi: AUCTION_ABI_READ, functionName: 'rounds', args: [1n] }),
+      client.readContract({ address: auctionAddr, abi: AUCTION_ABI_READ, functionName: 'rounds', args: [3n] }).catch(() => null),
       client.readContract({ address: saleTokenAddr, abi: ERC20_BAL_ABI, functionName: 'balanceOf', args: [auctionAddr] }),
     ]);
+
+    const fmtRound = (r) => ({
+      creator: r[0],
+      title: r[1],
+      saleToken: r[2],
+      paymentToken: r[3],
+      totalSupply: r[4].toString(),
+      clearingPrice: r[5].toString(),
+      maxBidders: Number(r[6]),
+      closeTime: Number(r[7]),
+      closed: r[8],
+      settled: r[9],
+      cancelled: r[10],
+      bidCount: Number(r[11]),
+      claimedCount: Number(r[12] ?? 0),
+    });
 
     cachedChainProof = {
       liveRpcVerified: true,
@@ -123,29 +140,21 @@ async function fetchLiveChainProof() {
       deployedBytecodeBytes: bytecode ? (bytecode.length - 2) / 2 : 0,
       nextRoundId: Number(nextRoundId),
       onChainRound1: {
-        creator: round1[0],
-        title: round1[1],
-        saleToken: round1[2],
-        paymentToken: round1[3],
-        totalSupply: round1[4].toString(),
-        clearingPrice: round1[5].toString(),
-        maxBidders: Number(round1[6]),
-        closeTime: Number(round1[7]),
-        closed: round1[8],
-        settled: round1[9],
-        bidCount: Number(round1[11]),
-        claimedCount: Number(round1[12] ?? 0),
+        ...fmtRound(round1),
         escrowedSaleTokenBalance: escrowedBalance.toString(),
       },
+      ...(round3 ? { onChainRound3: fmtRound(round3) } : {}),
     };
     cachedChainProofAt = now;
     return cachedChainProof;
   } catch {
-    return {
+    cachedChainProof = {
       liveRpcVerified: false,
       checkedAt: new Date().toISOString(),
       rpcError: 'BSC Testnet RPC temporarily unavailable',
     };
+    cachedChainProofAt = now - 15_000; // Cache failure for 15s to prevent RPC storm
+    return cachedChainProof;
   }
 }
 
@@ -160,6 +169,7 @@ export function createApp() {
     clearingPrice: 100,
     durationSeconds: 3600,
     maxBidders: 200,
+    uniformEscrow: true,
   });
 
   function checkRateLimit(req) {
@@ -276,12 +286,16 @@ export function createApp() {
                 closed: r.closed,
                 settled: r.settled,
                 fillBps: Number(r.fillBps),
+                uniformEscrow: r.uniformEscrow,
+                requiredUniformDeposit: r.requiredUniformDeposit.toString(),
               }
             : null,
         });
       }
 
       if (pathname === '/api/demo-reset' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const uniformEscrow = body.uniformEscrow !== undefined ? Boolean(body.uniformEscrow) : true;
         activeDemoRound = engine.createRound({
           creator: '0x71C0...A94E',
           title: `BNB Confidential Launchpad — Batch #${engine.nextRoundId}`,
@@ -289,6 +303,7 @@ export function createApp() {
           clearingPrice: 100,
           durationSeconds: 3600,
           maxBidders: 200,
+          uniformEscrow,
         });
         const b1 = engine.submitEncryptedBid({ roundId: activeDemoRound.roundId, bidder: '0xWhale...991A', amount: 35000, maxPrice: 145 });
         const b2 = engine.submitEncryptedBid({ roundId: activeDemoRound.roundId, bidder: '0xBuilder...44B2', amount: 22000, maxPrice: 125 });
@@ -389,7 +404,7 @@ export function createApp() {
         });
       }
 
-      if ((pathname === '/' || pathname === '/proof') && req.method === 'GET') {
+      if ((pathname === '/' || pathname === '/proof' || pathname === '/demo') && req.method === 'GET') {
         res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(INDEX_HTML);
       }

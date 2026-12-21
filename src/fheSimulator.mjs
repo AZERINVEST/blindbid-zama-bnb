@@ -43,11 +43,11 @@ function parseUint64(val, fieldName) {
 }
 
 /**
- * Deterministic local mirror of BlindBidAuction.sol v2.1.0 invariants.
- * Mirrors: anti-1-wei escrow griefing (homomorphic fundableAmount cap), zero-quantity bid
- * rejection (fundableAmount > 0), cumulative euint64 overflow guard (totalSupply <= uint64.max / maxBidders),
- * payment escrow, pro-rata fillBps settlement, winner allocation claims, automatic unused escrow refunds,
- * safe creator withdrawUnsold() (guaranteed unsold + post-claim dust sweep), and strict bidder ACL.
+ * Deterministic local mirror of BlindBidAuction.sol v2.2.0 invariants.
+ * Mirrors: uniformEscrow flat-bond mode, anti-1-wei escrow griefing (homomorphic fundableAmount cap),
+ * zero-quantity bid rejection (fundableAmount > 0), cumulative euint64 overflow guard,
+ * exact pro-rata division settlement, winner allocation claims, automatic unused escrow refunds,
+ * emergencyCancelStuckRound(), safe creator withdrawUnsold(), and strict bidder ACL.
  */
 export class BlindBidEngine {
   constructor() {
@@ -137,6 +137,8 @@ export class BlindBidEngine {
       maxBidders: round.maxBidders,
       closeTime: round.closeTime,
       closed: false,
+      uniformEscrow: round.uniformEscrow,
+      requiredUniformDeposit: round.requiredUniformDeposit.toString(),
     };
   }
 
@@ -162,7 +164,7 @@ export class BlindBidEngine {
       throw new Error('InvalidUniformDeposit');
     }
 
-    // Mirror BlindBidAuction.sol v2.1.0 anti-1-wei escrow griefing:
+    // Mirror BlindBidAuction.sol v2.2.0 anti-1-wei escrow griefing:
     // Deposit must cover at least 1 unit at clearingPrice, and bidAmount is capped homomorphically
     // to maxFundableUnits = min(totalSupply, paymentEscrow / clearingPrice).
     const maxFundableRaw = escrowDeposit / r.clearingPrice;

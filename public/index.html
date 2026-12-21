@@ -16,7 +16,7 @@
       --muted: #6B7280;
       --accent: #0F766E;
       --accent-soft: #ECFDF5;
-      --danger: #DC2626;
+      --danger: #B91C1C;
       --danger-soft: #FEF2F2;
       --amber: #B45309;
       --amber-soft: #FFFBEB;
@@ -49,6 +49,8 @@
       transition: background 0.18s ease, color 0.18s ease;
     }
     @media (prefers-reduced-motion: reduce) { body { transition: none; } }
+    a { color: var(--accent); text-decoration: none; font-weight: 500; }
+    a:hover { text-decoration: underline; }
     header {
       border-bottom: 1px solid var(--border);
       background: var(--surface);
@@ -95,7 +97,22 @@
     .nav button.active { background: var(--accent-soft); color: var(--accent); }
     main { max-width: 1080px; margin: 28px auto; padding: 0 20px 60px; }
     h1 { font-family: 'Plus Jakarta Sans', sans-serif; font-size: 27px; margin: 0 0 8px; }
-    .sub { color: var(--muted); margin: 0 0 20px; max-width: 760px; }
+    .sub { color: var(--muted); margin: 0 0 20px; max-width: 780px; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 780px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .val { font-family: 'Plus Jakarta Sans', sans-serif; font-size: 18px; font-weight: 700; margin-top: 2px; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
     @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
     .panel {
@@ -105,7 +122,7 @@
       padding: 20px;
     }
     .panel h2 { font-family: 'Plus Jakarta Sans', sans-serif; font-size: 16px; margin: 0 0 12px; }
-    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; align-items: center; }
     button.primary {
       background: var(--accent);
       color: #FFFFFF;
@@ -116,9 +133,7 @@
       cursor: pointer;
       font-size: 13px;
     }
-    [data-theme="dark"] button.primary {
-      color: #041311;
-    }
+    [data-theme="dark"] button.primary { color: #041311; }
     button.secondary {
       background: transparent;
       color: var(--text);
@@ -129,6 +144,18 @@
       cursor: pointer;
       font-size: 13px;
     }
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 6px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      cursor: pointer;
+    }
     .banner {
       padding: 12px 14px;
       border-radius: 8px;
@@ -138,6 +165,19 @@
     }
     .banner.ok { background: var(--accent-soft); border-color: var(--accent); }
     .banner.denied { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+    .verdict-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+    @media (max-width: 600px) { .verdict-row { grid-template-columns: 1fr; } }
+    .verdict-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+    .verdict-card.ok { background: var(--accent-soft); border-color: var(--accent); }
+    .verdict-card.denied { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+    .bar-wrap { margin-bottom: 12px; }
+    .bar-track { height: 8px; border-radius: 99px; background: var(--border); overflow: hidden; margin-top: 6px; }
+    .bar-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.25s ease; }
     pre {
       background: var(--code-bg);
       color: var(--code-text);
@@ -154,10 +194,10 @@
     .n { color: #FCD34D; }
     .b { color: #F472B6; }
     .hidden { display: none; }
-    .field { display: grid; grid-template-columns: 1.3fr 1fr 1fr auto; gap: 10px; align-items: end; }
-    @media (max-width: 720px) { .field { grid-template-columns: 1fr; } }
-    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-    .field input {
+    .field-bid { display: grid; grid-template-columns: 1.2fr 0.9fr 0.9fr 1fr auto; gap: 10px; align-items: end; }
+    @media (max-width: 720px) { .field-bid { grid-template-columns: 1fr; } }
+    .field-bid label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .field-bid input {
       width: 100%;
       padding: 8px 10px;
       border: 1px solid var(--border);
@@ -166,13 +206,33 @@
       color: var(--text);
       font-size: 13px;
     }
+    table.proof-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 14px; }
+    table.proof-table th, table.proof-table td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    table.proof-table th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .mono { font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+    .badge-ok {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent);
+    }
+    details.raw-json { margin-top: 16px; }
+    details.raw-json summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 10px; }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
       <span class="dot"></span>
-      <span>BlindBid · Zama FHE</span>
+      <span>BlindBid · Zama FHE v2.2.0</span>
       <span class="mode-tag">LOCAL SIMULATION — Mirror of BlindBidAuction.sol</span>
     </div>
     <div style="display:flex; gap:10px; align-items:center;">
@@ -187,16 +247,28 @@
   <main>
     <section id="view-demo">
       <h1>Confidential Sealed-Bid Launchpad &amp; OTC Allocation</h1>
-      <p class="sub">Mirrors <code>contracts/BlindBidAuction.sol</code> (<code>@fhevm/solidity@0.14.9</code>, <code>ZamaBscConfig</code>) locally so judges can verify homomorphic floor-price filtering, single-bid enforcement, and per-bidder ACL isolation in one click.</p>
+      <p class="sub">Mirrors <code>contracts/BlindBidAuction.sol</code> (<code>@fhevm/solidity@0.14.9</code>, <code>ZamaBscConfig</code>) locally so judges can verify uniform flat-bond escrow, homomorphic floor-price filtering, exact pro-rata allocation, and per-bidder ACL isolation in one click.</p>
+
+      <div class="kpi-grid">
+        <div class="kpi"><div class="label">Active Round</div><div class="val" id="kpi-round">#1</div></div>
+        <div class="kpi"><div class="label">Escrow Privacy Mode</div><div class="val" id="kpi-escrow">Uniform Flat-Bond</div></div>
+        <div class="kpi"><div class="label">Supply / Floor</div><div class="val" id="kpi-supply">50,000 @ 100</div></div>
+        <div class="kpi"><div class="label">Pro-Rata Fill</div><div class="val" id="kpi-fill">Pending</div></div>
+      </div>
 
       <div class="btn-row">
         <button id="btn-demo" class="primary" type="button">1-Click #DEMO: Run Encrypted Batch</button>
-        <button id="btn-close" class="secondary" type="button">Close Round &amp; Reveal Clearing Telemetry</button>
-        <button id="btn-claim" class="secondary" type="button">Claim Winner Allocation (Whale)</button>
+        <label class="toggle-label">
+          <input id="chk-uniform" type="checkbox" checked />
+          Uniform Flat-Bond Escrow
+        </label>
+        <button id="btn-close" class="secondary" type="button">Close &amp; Reveal Clearing</button>
+        <button id="btn-claim" class="secondary" type="button">Claim Winner (Whale)</button>
+        <button id="btn-claim-lowball" class="secondary" type="button">Claim 100% Refund (LowBall)</button>
         <button id="btn-withdraw" class="secondary" type="button">Withdraw Unsold (Creator)</button>
       </div>
 
-      <div id="status-banner" class="banner ok">Ready — click 1-Click #DEMO to run 3 simulated sealed bids (Whale, Builder, Sub-floor) + live ACL isolation test.</div>
+      <div id="status-banner" class="banner ok">Ready — click 1-Click #DEMO to run 3 sealed bids (Whale, Builder, Sub-floor) with Uniform Flat-Bond Escrow + live ACL isolation test.</div>
 
       <div class="grid">
         <div class="panel">
@@ -205,13 +277,24 @@
         </div>
         <div class="panel">
           <h2>2. ACL Isolation &amp; Homomorphic Settlement</h2>
+          <div id="acl-verdicts" class="verdict-row hidden">
+            <div class="verdict-card denied"><strong>Rival Peek (0xBuilder → 0xWhale)</strong><div id="v-rival">ACL_DENIED</div></div>
+            <div class="verdict-card ok"><strong>Owner Self-Decrypt (0xWhale)</strong><div id="v-self">ACL_ALLOWED</div></div>
+          </div>
+          <div id="fill-bar-wrap" class="bar-wrap hidden">
+            <div style="display:flex; justify-content:space-between; font-size:12px;">
+              <span>Qualified Demand vs Supply</span>
+              <span id="fill-bar-label" class="mono">0%</span>
+            </div>
+            <div class="bar-track"><div id="fill-bar" class="bar-fill"></div></div>
+          </div>
           <pre id="out-settlement">{ "status": "Waiting for ACL test or Close Round..." }</pre>
         </div>
       </div>
 
       <div class="panel" style="margin-top:20px;">
         <h2>Submit a Simulated Sealed Bid (Active Round: <span id="active-round-label">#1</span>)</h2>
-        <div class="field" style="grid-template-columns: 1.2fr 0.9fr 0.9fr 1fr auto;">
+        <div class="field-bid">
           <div>
             <label for="in-bidder">Mock Bidder Address</label>
             <input id="in-bidder" value="0xYou...AURA" placeholder="0xBidder" />
@@ -226,7 +309,7 @@
           </div>
           <div>
             <label for="in-escrow">Payment Escrow (optional)</label>
-            <input id="in-escrow" type="number" min="0" step="1" placeholder="Auto (amount * 100)" />
+            <input id="in-escrow" type="number" min="0" step="1" placeholder="Auto (flat bond or amount*100)" />
           </div>
           <button id="btn-bid" class="primary" type="button">Encrypt &amp; Submit</button>
         </div>
@@ -234,11 +317,51 @@
     </section>
 
     <section id="view-proof" class="hidden">
-      <h1>Public Verification &amp; Honest Proof Ledger (<code>/proof</code>)</h1>
-      <p class="sub">Verifiable Zama FHE contract invariants (<code>contracts/BlindBidAuction.sol</code>, <code>@fhevm/solidity@0.14.9</code>) with explicit separation between local simulation and BSC Testnet (97) deployment.</p>
+      <h1>Public Verification &amp; On-Chain Proof Ledger (<code>/proof</code>)</h1>
+      <p class="sub">Live BSC Testnet (Chain ID 97) contract state, Sourcify <code>exact_match</code> verification, and all 7 real Zama FHE E2E transactions for Round #3 — with explicit separation between on-chain proofs and local demo simulation.</p>
+
+      <div id="proof-rpc-kpis" class="kpi-grid">
+        <div class="kpi"><div class="label">Network</div><div class="val" id="p-net">BSC Testnet (97)</div></div>
+        <div class="kpi"><div class="label">Live RPC Block</div><div class="val" id="p-block">Loading...</div></div>
+        <div class="kpi"><div class="label">Contract Bytecode</div><div class="val" id="p-bytes">—</div></div>
+        <div class="kpi"><div class="label">Verification</div><div class="val" id="p-verify">Sourcify Exact</div></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:20px;">
+        <h2>1. Deployed Contracts (BNB Smart Chain Testnet — Chain ID 97)</h2>
+        <div style="overflow-x:auto;">
+          <table class="proof-table">
+            <thead>
+              <tr><th>Contract</th><th>Address</th><th>Block</th><th>Explorer &amp; Source Proof</th></tr>
+            </thead>
+            <tbody id="proof-contracts-body">
+              <tr><td colspan="4">Loading deployment manifest...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:20px;">
+        <h2>2. Real 7-Tx Zama FHE End-to-End Proof (On-Chain Round #3)</h2>
+        <p class="sub" style="margin-bottom:12px; font-size:13px;" id="proof-e2e-summary">Loading Round #3 E2E telemetry...</p>
+        <div style="overflow-x:auto;">
+          <table class="proof-table">
+            <thead>
+              <tr><th>Step</th><th>On-Chain Action</th><th>BscScan Transaction</th></tr>
+            </thead>
+            <tbody id="proof-txs-body">
+              <tr><td colspan="3">Loading 7-tx proof...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="panel">
-        <h2>Structured Verification Proof</h2>
-        <pre id="out-proof">Loading proof...</pre>
+        <h2>3. Audit Invariants &amp; Raw Proof JSON</h2>
+        <details class="raw-json" open>
+          <summary>Toggle Full Structured Proof JSON (<code>/api/proof</code>)</summary>
+          <pre id="out-proof">Loading proof...</pre>
+        </details>
       </div>
     </section>
   </main>
@@ -246,12 +369,16 @@
   <script>
     let currentRoundId = 1;
 
+    function escHtml(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
     function highlightJson(obj) {
       const json = JSON.stringify(obj, null, 2)
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       return json.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, (m) => {
         if (/^"/.test(m)) return /:$/.test(m) ? '<span class="k">' + m + '</span>' : '<span class="s">' + m + '</span>';
-        if (/true|false/.test(m)) return '<span class="b">' + m + '</span>';
+        if (/true|false|null/.test(m)) return '<span class="b">' + m + '</span>';
         return '<span class="n">' + m + '</span>';
       });
     }
@@ -262,16 +389,27 @@
       el.textContent = text;
     }
 
-    function setActiveRound(id) {
-      currentRoundId = id;
-      document.getElementById('active-round-label').textContent = `#${id}`;
+    function updateKpis(round, fillPctText) {
+      if (round) {
+        currentRoundId = round.roundId;
+        document.getElementById('active-round-label').textContent = `#${round.roundId}`;
+        document.getElementById('kpi-round').textContent = `#${round.roundId}`;
+        document.getElementById('kpi-escrow').textContent = round.uniformEscrow ? 'Uniform Flat-Bond' : 'Variable Escrow';
+        document.getElementById('kpi-supply').textContent = `${Number(round.totalSupply || 50000).toLocaleString()} @ ${round.clearingPrice || 100}`;
+      }
+      if (fillPctText !== undefined) {
+        document.getElementById('kpi-fill').textContent = fillPctText;
+      }
     }
 
-    function showTab(name) {
+    function showTab(name, updateUrl = true) {
       document.getElementById('view-demo').classList.toggle('hidden', name !== 'demo');
       document.getElementById('view-proof').classList.toggle('hidden', name !== 'proof');
       document.getElementById('tab-demo').classList.toggle('active', name === 'demo');
       document.getElementById('tab-proof').classList.toggle('active', name === 'proof');
+      if (updateUrl) {
+        try { window.history.replaceState(null, '', name === 'proof' ? '/proof' : '/#DEMO'); } catch {}
+      }
       if (name === 'proof') loadProof();
     }
 
@@ -283,16 +421,25 @@
 
     async function runOneClickDemo() {
       try {
-        const { ok, data } = await apiJson('/api/demo-reset', { method: 'POST' });
+        const uniformEscrow = document.getElementById('chk-uniform').checked;
+        const { ok, data } = await apiJson('/api/demo-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uniformEscrow }),
+        });
         if (!ok) return setBanner(false, `Demo reset failed: ${data.error || 'UnknownError'}`);
-        setActiveRound(data.round.roundId);
-        setBanner(true, `Batch #${currentRoundId} encrypted (local simulation): 3 bids sealed, rival ACL peek blocked (ACL_DENIED).`);
+        updateKpis(data.round, '3 Bids Sealed');
+        document.getElementById('acl-verdicts').classList.remove('hidden');
+        document.getElementById('v-rival').textContent = `${data.aclAttack.verdict || 'ACL_DENIED'} — rival cannot read ciphertext`;
+        document.getElementById('v-self').textContent = `${data.selfInspect.verdict || 'ACL_ALLOWED'} — owner sees own bid (${data.selfInspect.amount} @ ${data.selfInspect.maxPrice})`;
+        document.getElementById('fill-bar-wrap').classList.add('hidden');
+        setBanner(true, `Batch #${currentRoundId} encrypted (${uniformEscrow ? 'Uniform Flat-Bond' : 'Variable Escrow'}): 3 bids sealed, rival ACL peek blocked (ACL_DENIED).`);
         document.getElementById('out-bids').innerHTML = highlightJson({ round: data.round, encryptedBids: data.bids });
         document.getElementById('out-settlement').innerHTML = highlightJson({
           rivalPeekAttempt: data.aclAttack,
           ownerSelfDecrypt: data.selfInspect,
         });
-      } catch (e) {
+      } catch {
         setBanner(false, 'Network error while running demo.');
       }
     }
@@ -316,7 +463,7 @@
         setBanner(ok, ok
           ? `Sealed bid accepted in Round #${currentRoundId} (total bids: ${data.bid.bidCount}).`
           : `Bid rejected: ${data.error || 'BadRequest'}`);
-      } catch (e) {
+      } catch {
         setBanner(false, 'Network error while submitting bid.');
       }
     }
@@ -329,24 +476,32 @@
           body: JSON.stringify({ roundId: currentRoundId }),
         });
         document.getElementById('out-settlement').innerHTML = highlightJson(data);
-        setBanner(ok, ok
-          ? `Round #${currentRoundId} settled: highest clearing price = ${data.settlement.revealedHighestPrice}, qualified demand = ${data.settlement.revealedTotalDemand}. Losing bids stay encrypted.`
-          : `Close failed: ${data.error || 'BadRequest'}`);
-      } catch (e) {
+        if (ok && data.settlement) {
+          const s = data.settlement;
+          const fillPct = Number(s.fillBps || 0) / 100;
+          updateKpis(null, `${fillPct.toFixed(2)}%`);
+          document.getElementById('fill-bar-wrap').classList.remove('hidden');
+          document.getElementById('fill-bar').style.width = `${Math.min(100, fillPct)}%`;
+          document.getElementById('fill-bar-label').textContent = `${Number(s.revealedQualifiedDemand).toLocaleString()} demand · ${fillPct.toFixed(2)}% pro-rata fill`;
+          setBanner(true, `Round #${currentRoundId} settled: max bid price = ${s.revealedMaxBidPrice}, qualified demand = ${s.revealedQualifiedDemand}. Sub-floor bids filtered to 0.`);
+        } else {
+          setBanner(false, `Close failed: ${data.error || 'BadRequest'}`);
+        }
+      } catch {
         setBanner(false, 'Network error while closing round.');
       }
     }
 
-    async function claimWhaleAllocation() {
+    async function claimForBidder(bidderAddr, label) {
       try {
         const { ok, data } = await apiJson('/api/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ roundId: currentRoundId, bidder: '0xWhale...991A' }),
+          body: JSON.stringify({ roundId: currentRoundId, bidder: bidderAddr }),
         });
         document.getElementById('out-settlement').innerHTML = highlightJson(data);
         setBanner(ok, ok
-          ? `Claimed ${data.claim.tokensAllocated} tokens for 0xWhale...991A (unused escrow refunded: ${data.claim.paymentRefunded}).`
+          ? `${label}: allocated ${data.claim.tokensAllocated} tokens, unused escrow refunded: ${data.claim.paymentRefunded}.`
           : `Claim blocked: ${data.error || 'BadRequest'}`);
       } catch {
         setBanner(false, 'Network error while claiming allocation.');
@@ -369,9 +524,50 @@
       }
     }
 
+    function renderProofTables(data) {
+      const live = data.liveOnChainVerification || {};
+      const dep = data.deployment || {};
+      document.getElementById('p-net').textContent = `BSC Testnet (${dep.chainId || 97})`;
+      document.getElementById('p-block').textContent = live.liveRpcVerified ? `#${Number(live.latestBlock).toLocaleString()}` : 'RPC Offline';
+      document.getElementById('p-bytes').textContent = live.deployedBytecodeBytes ? `${Number(live.deployedBytecodeBytes).toLocaleString()} B` : '—';
+
+      const contracts = dep.contracts || {};
+      const cRows = Object.entries(contracts).map(([name, c]) => {
+        const links = [
+          `<a href="${escHtml(c.bscscanUrl)}" target="_blank" rel="noopener noreferrer">BscScan ↗</a>`,
+          c.sourcifyUrl ? `<a href="${escHtml(c.sourcifyUrl)}" target="_blank" rel="noopener noreferrer"><span class="badge-ok">Sourcify Exact Match ↗</span></a>` : '',
+        ].filter(Boolean).join(' &nbsp; ');
+        return `<tr><td><strong>${escHtml(name)}</strong></td><td class="mono">${escHtml(c.address)}</td><td class="mono">#${escHtml(c.blockNumber)}</td><td>${links}</td></tr>`;
+      }).join('');
+      document.getElementById('proof-contracts-body').innerHTML = cRows || '<tr><td colspan="4">No contracts found.</td></tr>';
+
+      const e2e = dep.liveE2ERound || {};
+      document.getElementById('proof-e2e-summary').textContent = e2e.roundId
+        ? `Round #${e2e.roundId} · uniformEscrow=${e2e.uniformEscrow} · Bidder ${e2e.bidder} · Revealed max price=${e2e.revealedMaxBidPrice}, qualified demand=${e2e.revealedQualifiedDemand}, allocated=${e2e.bidderAllocatedTokens}, unsold withdrawn=${e2e.creatorUnsoldWithdrawn}.`
+        : 'No E2E round recorded.';
+
+      const steps = [
+        ['1', 'createRound (Uniform Flat-Bond)', 'createRound'],
+        ['2', 'submitEncryptedBid (Zama FHE Relayer)', 'submitEncryptedBid'],
+        ['3', 'closeRound (Trigger KMS Public Decrypt)', 'closeRound'],
+        ['4', 'finalizeSettlement (KMS Signature Proof)', 'finalizeSettlement'],
+        ['5', 'requestBidClaimDecrypt (Per-Bidder KMS)', 'requestBidClaimDecrypt'],
+        ['6', 'claimAllocationOrRefund (Tokens + Refund)', 'claimAllocationOrRefund'],
+        ['7', 'withdrawUnsold (Creator Unsold Sweep)', 'withdrawUnsold'],
+      ];
+      const txs = e2e.txs || {};
+      document.getElementById('proof-txs-body').innerHTML = steps.map(([num, label, key]) => {
+        const url = txs[key];
+        const hash = url ? url.split('/').pop() : '—';
+        const shortHash = hash.length > 20 ? `${hash.slice(0, 14)}…${hash.slice(-10)}` : hash;
+        return `<tr><td class="mono">${num}</td><td>${escHtml(label)}</td><td class="mono">${url ? `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">${escHtml(shortHash)} ↗</a>` : '—'}</td></tr>`;
+      }).join('');
+    }
+
     async function loadProof() {
       try {
         const { data } = await apiJson('/api/proof');
+        renderProofTables(data);
         document.getElementById('out-proof').innerHTML = highlightJson(data);
       } catch {
         document.getElementById('out-proof').textContent = 'Failed to load /api/proof.';
@@ -382,7 +578,8 @@
     document.getElementById('tab-proof').addEventListener('click', () => showTab('proof'));
     document.getElementById('btn-demo').addEventListener('click', runOneClickDemo);
     document.getElementById('btn-close').addEventListener('click', closeCurrentRound);
-    document.getElementById('btn-claim').addEventListener('click', claimWhaleAllocation);
+    document.getElementById('btn-claim').addEventListener('click', () => claimForBidder('0xWhale...991A', 'Whale Winner'));
+    document.getElementById('btn-claim-lowball').addEventListener('click', () => claimForBidder('0xLowBall...10C3', 'LowBall Sub-Floor'));
     document.getElementById('btn-withdraw').addEventListener('click', withdrawUnsoldSupply);
     document.getElementById('btn-bid').addEventListener('click', submitCustomBid);
     document.getElementById('btn-theme').addEventListener('click', () => {
@@ -397,11 +594,14 @@
     } catch {}
 
     apiJson('/api/demo-state').then(({ ok, data }) => {
-      if (ok && data.round) setActiveRound(data.round.roundId);
+      if (ok && data.round) updateKpis(data.round);
     });
 
-    if (window.location.pathname === '/proof' || window.location.hash === '#proof') {
-      showTab('proof');
+    if (window.location.pathname === '/proof' || window.location.hash.toLowerCase() === '#proof') {
+      showTab('proof', false);
+    } else if (window.location.hash.toUpperCase() === '#DEMO' || window.location.pathname === '/demo') {
+      showTab('demo', false);
+      runOneClickDemo();
     }
   </script>
 </body>

@@ -13,6 +13,7 @@
       "txHash": "0x67bb1fdc104bceebc92d850691ef681f5433916f31737bda1e3b2021afe8293d",
       "blockNumber": 149595834,
       "bscscanUrl": "https://testnet.bscscan.com/address/0x5940425d9e953f37b0ac1197c0062e3b9826692a",
+      "sourcifyUrl": "https://repo.sourcify.dev/contracts/full_match/97/0x5940425d9e953f37b0ac1197c0062e3b9826692a/",
       "txUrl": "https://testnet.bscscan.com/tx/0x67bb1fdc104bceebc92d850691ef681f5433916f31737bda1e3b2021afe8293d"
     },
     "SaleToken_mAURA": {
