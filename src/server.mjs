@@ -18,6 +18,21 @@ const DEPLOYMENT = fs.existsSync(DEPLOYMENT_PATH)
   ? JSON.parse(fs.readFileSync(DEPLOYMENT_PATH, 'utf-8'))
   : null;
 
+const PUBLIC_DEPLOYMENT = DEPLOYMENT
+  ? {
+      version: DEPLOYMENT.version,
+      network: DEPLOYMENT.network,
+      chainId: DEPLOYMENT.chainId,
+      deployedAt: DEPLOYMENT.deployedAt,
+      deployer: DEPLOYMENT.deployer,
+      compiler: DEPLOYMENT.compiler,
+      fhevmSolidity: DEPLOYMENT.fhevmSolidity,
+      contracts: DEPLOYMENT.contracts,
+      liveRound1: DEPLOYMENT.liveRound1,
+      liveE2ERound: DEPLOYMENT.liveE2ERound,
+    }
+  : null;
+
 const AUCTION_ABI_READ = [
   {
     name: 'nextRoundId',
@@ -72,6 +87,7 @@ const KNOWN_ERRORS = new Set([
   'RoundAlreadyClosed',
   'RoundStillOpen',
   'RoundNotSettled',
+  'RoundAlreadySettled',
   'RoundIsCancelled',
   'BidAlreadySubmitted',
   'CreatorCannotBid',
@@ -161,8 +177,10 @@ async function fetchLiveChainProof() {
 export function createApp() {
   const engine = new BlindBidEngine();
   const rateBuckets = new Map();
+  const sessionRounds = new Map(); // Per-session demo round isolation (DeepSeek P2-3)
+  const MAX_SESSIONS = 100;
 
-  let activeDemoRound = engine.createRound({
+  let defaultDemoRound = engine.createRound({
     creator: '0x71C0...A94E',
     title: 'BNB Ecosystem Launchpad — Confidential Batch #1',
     totalSupply: 50000,
@@ -172,11 +190,34 @@ export function createApp() {
     uniformEscrow: true,
   });
 
+  function getSessionId(req) {
+    const cookie = String(req.headers.cookie || '');
+    const m = cookie.match(/(?:^|;\s*)bb_sid=([a-zA-Z0-9_-]{8,32})/);
+    if (m) return { sid: m[1], isNew: false };
+    const sid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    return { sid, isNew: true };
+  }
+
+  function getSessionRound(sid) {
+    const rid = sessionRounds.get(sid);
+    if (rid && engine.rounds.has(rid)) return engine.rounds.get(rid);
+    return engine.rounds.get(defaultDemoRound.roundId);
+  }
+
+  function setSessionRound(sid, roundId) {
+    if (sessionRounds.size >= MAX_SESSIONS && !sessionRounds.has(sid)) {
+      const oldest = sessionRounds.keys().next().value;
+      sessionRounds.delete(oldest);
+    }
+    sessionRounds.set(sid, roundId);
+  }
+
   function checkRateLimit(req) {
-    // Use rightmost X-Forwarded-For entry appended by trusted Render reverse proxy (client cannot spoof)
+    // Only trust rightmost X-Forwarded-For when running behind Render/configured reverse proxy (DeepSeek P2-5)
+    const trustProxy = Boolean(process.env.RENDER || process.env.TRUST_PROXY === '1');
     const xff = req.headers['x-forwarded-for'];
     let clientIp = String(req.socket?.remoteAddress || 'unknown');
-    if (typeof xff === 'string' && xff.trim()) {
+    if (trustProxy && typeof xff === 'string' && xff.trim()) {
       const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
       if (parts.length > 0) clientIp = parts[parts.length - 1];
     }
@@ -199,11 +240,12 @@ export function createApp() {
     return entry.count <= 90;
   }
 
-  function sendJson(res, status, data) {
+  function sendJson(res, status, data, extraHeaders = {}) {
     res.writeHead(status, {
       ...SECURITY_HEADERS,
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...extraHeaders,
     });
     res.end(JSON.stringify(data, null, 2));
   }
@@ -259,7 +301,7 @@ export function createApp() {
           fheLibrary: '@fhevm/solidity@0.14.9 (ZamaBscConfig)',
           zamaRelayerSdkInstalled: true,
           deployedContract: DEPLOYMENT?.contracts?.BlindBidAuction?.address || null,
-          activeRoundId: activeDemoRound.roundId,
+          activeRoundId: defaultDemoRound.roundId,
           activeRounds: engine.rounds.size,
           timestamp: new Date().toISOString(),
         });
@@ -270,7 +312,9 @@ export function createApp() {
       }
 
       if (pathname === '/api/demo-state' && req.method === 'GET') {
-        const r = engine.rounds.get(activeDemoRound.roundId);
+        const { sid, isNew } = getSessionId(req);
+        const r = getSessionRound(sid);
+        const hdr = isNew ? { 'Set-Cookie': `bb_sid=${sid}; Path=/; HttpOnly; SameSite=Lax` } : {};
         return sendJson(res, 200, {
           ok: true,
           round: r
@@ -290,13 +334,15 @@ export function createApp() {
                 requiredUniformDeposit: r.requiredUniformDeposit.toString(),
               }
             : null,
-        });
+        }, hdr);
       }
 
       if (pathname === '/api/demo-reset' && req.method === 'POST') {
+        const { sid, isNew } = getSessionId(req);
         const body = await readJsonBody(req);
-        const uniformEscrow = body.uniformEscrow !== undefined ? Boolean(body.uniformEscrow) : true;
-        activeDemoRound = engine.createRound({
+        // Strict boolean coercion so string "false" is not treated as true (DeepSeek minor fix)
+        const uniformEscrow = body.uniformEscrow === undefined ? true : body.uniformEscrow === true;
+        const round = engine.createRound({
           creator: '0x71C0...A94E',
           title: `BNB Confidential Launchpad — Batch #${engine.nextRoundId}`,
           totalSupply: 50000,
@@ -305,18 +351,21 @@ export function createApp() {
           maxBidders: 200,
           uniformEscrow,
         });
-        const b1 = engine.submitEncryptedBid({ roundId: activeDemoRound.roundId, bidder: '0xWhale...991A', amount: 35000, maxPrice: 145 });
-        const b2 = engine.submitEncryptedBid({ roundId: activeDemoRound.roundId, bidder: '0xBuilder...44B2', amount: 22000, maxPrice: 125 });
-        const b3 = engine.submitEncryptedBid({ roundId: activeDemoRound.roundId, bidder: '0xLowBall...10C3', amount: 18000, maxPrice: 80 });
-        const aclAttack = engine.inspectBid({ roundId: activeDemoRound.roundId, targetBidder: '0xWhale...991A', caller: '0xBuilder...44B2' });
-        const selfInspect = engine.inspectBid({ roundId: activeDemoRound.roundId, targetBidder: '0xWhale...991A', caller: '0xWhale...991A' });
+        setSessionRound(sid, round.roundId);
+        defaultDemoRound = round;
+        const b1 = engine.submitEncryptedBid({ roundId: round.roundId, bidder: '0xWhale...991A', amount: 35000, maxPrice: 145 });
+        const b2 = engine.submitEncryptedBid({ roundId: round.roundId, bidder: '0xBuilder...44B2', amount: 22000, maxPrice: 125 });
+        const b3 = engine.submitEncryptedBid({ roundId: round.roundId, bidder: '0xLowBall...10C3', amount: 18000, maxPrice: 80 });
+        const aclAttack = engine.inspectBid({ roundId: round.roundId, targetBidder: '0xWhale...991A', caller: '0xBuilder...44B2' });
+        const selfInspect = engine.inspectBid({ roundId: round.roundId, targetBidder: '0xWhale...991A', caller: '0xWhale...991A' });
+        const hdr = isNew ? { 'Set-Cookie': `bb_sid=${sid}; Path=/; HttpOnly; SameSite=Lax` } : {};
         return sendJson(res, 200, {
           ok: true,
-          round: activeDemoRound,
+          round,
           bids: [b1, b2, b3],
           aclAttack,
           selfInspect,
-        });
+        }, hdr);
       }
 
       if (pathname === '/api/bid' && req.method === 'POST') {
@@ -385,7 +434,7 @@ export function createApp() {
           compiler: DEPLOYMENT?.compiler || 'solc 0.8.28',
           fheVersion: '@fhevm/solidity@0.14.9 (inherits ZamaBscConfig)',
           zamaRelayerSdk: getZamaRelayerMetadata(),
-          deployment: DEPLOYMENT,
+          deployment: PUBLIC_DEPLOYMENT,
           liveOnChainVerification: liveChain,
           auditChecksPassed: [
             'Deployed & Sourcify exact_match verified on BSC Testnet (Chain ID 97) with live on-chain E2E FHE proof in deployment manifest',
@@ -399,7 +448,7 @@ export function createApp() {
           honestDisclosure: {
             onChainContracts: 'BlindBidAuction.sol v2.2.0 + MockERC20 (mAURA / mCUSDT) are genuinely deployed on BSC Testnet (97) with live RPC state verified above.',
             interactiveDemoMode: 'LOCAL SIMULATION MIRROR — interactive #DEMO tab executes a deterministic JS mirror of BlindBidAuction.sol v2.2.0 invariants for zero-gas judge testing.',
-            privacyTradeoffs: 'In non-uniform ERC-20 rounds, plaintext escrow bounds bidAmount; enabling uniformEscrow hides bidAmount behind a flat bond. Aggregate reveal (maxBidPrice + qualifiedDemand) allows 2-bidder subtraction inference; rounds should target >= 3 bidders for anonymity-set privacy.',
+            privacyTradeoffs: 'uniformEscrow hides bid size pre-settlement behind a flat bond. Post-settlement, calling requestBidClaimDecrypt() / claimAllocationOrRefund() reveals each claiming bidder\'s qualifiedAmount in calldata/events (while maxPrice and losing bids\' raw amount/maxPrice remain encrypted). Aggregate reveal (maxBidPrice + qualifiedDemand) allows 2-bidder subtraction inference; rounds should target >= 3 bidders.',
           },
         });
       }
